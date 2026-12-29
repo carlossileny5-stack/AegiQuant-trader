@@ -9,6 +9,7 @@
     "allowNavigation": [
       "ais-pre-ksitftaeodm3cwcdisbw7w-413854698398.europe-west2.run.app",
       "*.tradingview.com",
+      "*.tradingview-widget.com",
       "*.firebaseapp.com",
       "accounts.google.com"
     ]

@@ -25,6 +25,7 @@ import {
   Timer,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   auth,
@@ -142,6 +143,11 @@ export default function App() {
   const [autoAnalyzeIntervalSec, setAutoAnalyzeIntervalSec] = useState<30 | 60 | 120 | 300>(60);
   const [autoAnalyzeCountdown, setAutoAnalyzeCountdown] = useState<number>(60);
   const [lastAutoAnalyzeAt, setLastAutoAnalyzeAt] = useState<string | null>(null);
+
+  const [quickRunEnabled, setQuickRunEnabled] = useState<boolean>(false);
+  const [quickRunCountdown, setQuickRunCountdown] = useState<number>(30);
+  const [quickRunBusy, setQuickRunBusy] = useState<boolean>(false);
+  const [lastQuickRunStatus, setLastQuickRunStatus] = useState<string | null>(null);
 
   const [riskSettings, setRiskSettings] = useState<RiskSettings>(() => ({
     ...DEFAULT_RISK_SETTINGS,
@@ -263,6 +269,9 @@ export default function App() {
   riskRef.current = riskSettings;
   const autoAnalyzeRef = useRef(autoAnalyzeEnabled);
   autoAnalyzeRef.current = autoAnalyzeEnabled;
+  const quickRunRef = useRef(quickRunEnabled);
+  quickRunRef.current = quickRunEnabled;
+  const quickRunInFlightRef = useRef(false);
   const candlesRef = useRef(candles);
   candlesRef.current = candles;
   const candleSourceRef = useRef<CandleFeedSource>(candleSource);
@@ -302,6 +311,7 @@ export default function App() {
     if (profile.status !== 'approved') {
       cloudHydratedRef.current = false;
       setAutoAnalyzeEnabled(false);
+      setQuickRunEnabled(false);
       return profile.status;
     }
     const [cloudSettings, cloudTrades] = await Promise.all([
@@ -1088,6 +1098,8 @@ export default function App() {
   // Emergency STOP ALL: stops Auto-Analyze & closes every open paper position immediately
   const executeEmergencyStopAll = useCallback(() => {
     setAutoAnalyzeEnabled(false);
+    setQuickRunEnabled(false);
+    setLastQuickRunStatus('Stopped by Emergency STOP ALL.');
     const snapshot = openPositionsRef.current;
     if (snapshot.length > 0) {
       let totalPnl = 0;
@@ -1677,10 +1689,10 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoAnalyzeEnabled, autoAnalyzeIntervalSec]);
 
-  // Deep AI analysis call via server-side Gemini + optional Claude/ChatGPT endpoint
-  const handleRequestAiAnalysis = async (overrideSignal?: TradingSignal) => {
+  // Deep AI analysis call via server-side Gemini + optional Claude/ChatGPT/DeepSeek/Qwen/Grok/Granite ensemble
+  const handleRequestAiAnalysis = async (overrideSignal?: TradingSignal): Promise<AIAnalysisReport | null> => {
     const activeSignal = overrideSignal ?? signal;
-    if (!activeSignal) return;
+    if (!activeSignal) return null;
     setAiLoading(true);
     setAiError(null);
     try {
@@ -1717,8 +1729,10 @@ export default function App() {
           summary: report.executiveSummary || `${report.verdict} (${activeSignal.confidence}%)`,
         });
       }
+      return report;
     } catch (err: unknown) {
       setAiError(err instanceof Error ? err.message : 'Unable to complete deep analysis.');
+      return null;
     } finally {
       setAiLoading(false);
     }
@@ -1789,6 +1803,227 @@ export default function App() {
       return next;
     });
   }, [addToast, autoAnalyzeIntervalSec]);
+
+  // Run Quick cycle: scans live markets (12 strategies), picks the highest-confidence valid setup,
+  // confirms with ALL live AI + quant engines, and opens the trade (real MT5 order when connected & allowed).
+  const runQuickCycle = useCallback(async () => {
+    if (!quickRunRef.current || quickRunInFlightRef.current) return;
+    const cfg = riskRef.current;
+
+    if (!dailyLossOverrideRef.current && (killSwitchLockedRef.current || quickSessionLossHitRef.current)) {
+      setQuickRunEnabled(false);
+      setLastQuickRunStatus('Auto-stopped: daily/session loss protection limit reached.');
+      addToast('Run Quick Auto-Stopped', 'Account protection limit reached. Trading paused to protect capital.', 'error');
+      return;
+    }
+    if (!dailyLossOverrideRef.current && quickConsecutiveLossHitRef.current) {
+      setQuickRunEnabled(false);
+      setLastQuickRunStatus('Auto-stopped: consecutive loss cap reached.');
+      addToast('Run Quick Auto-Stopped', 'Max consecutive losses reached. Review setups before resuming.', 'warning');
+      return;
+    }
+    if (openPositionsRef.current.length >= cfg.maxOpenTrades) {
+      setLastQuickRunStatus(
+        `Monitoring ${openPositionsRef.current.length}/${cfg.maxOpenTrades} open trade(s) — waiting for slot before next entry.`
+      );
+      return;
+    }
+
+    quickRunInFlightRef.current = true;
+    setQuickRunBusy(true);
+    try {
+      const recoveryActive = consecutiveLossesRef.current > 0;
+      const minConf = recoveryActive
+        ? Math.min(95, (cfg.minAutoConfidence ?? 80) + 5)
+        : Math.max(55, cfg.minAutoConfidence ?? 80);
+
+      setLastQuickRunStatus('Scanning live markets with 12 strategies + quant engine...');
+      const scanned = await runMarketWideScan(false);
+      if (!quickRunRef.current) return;
+
+      const eligible = scanned.filter((s) => {
+        if (s.direction !== 'BUY' && s.direction !== 'SELL') return false;
+        if (!getMarketSessionStatus(s.category).open) return false;
+        if (s.spreadPips > cfg.maxSpreadPips) return false;
+        if (isSymbolNewsBlocked(s.symbol)) return false;
+        if (cfg.preventDuplicateTrades && openPositionsRef.current.some((p) => p.symbol === s.symbol)) {
+          return false;
+        }
+        return s.confidence >= minConf;
+      });
+
+      const bestSig = eligible[0];
+      if (!bestSig || (bestSig.direction !== 'BUY' && bestSig.direction !== 'SELL')) {
+        setLastQuickRunStatus(
+          `No setup >=${minConf}% across ${scanned.length} live market(s)${recoveryActive ? ' (recovery filter active)' : ''} — waiting for next cycle.`
+        );
+        return;
+      }
+
+      // Refresh exact live candles for the top signal so entry/SL/TP1-3 match the latest tick
+      const bestInst = instrumentsRef.current.find((m) => m.symbol === bestSig.symbol);
+      let confirmedSig = bestSig;
+      if (bestInst) {
+        const freshPayload = await fetchLiveCandles(bestInst.symbol, timeframeRef.current, 160);
+        if (freshPayload && freshPayload.candles.length >= 20) {
+          const lastClose = freshPayload.candles[freshPayload.candles.length - 1]?.close;
+          if (lastClose && lastClose > 0) {
+            livePricesRef.current[bestInst.symbol] = lastClose;
+          }
+          const syncedInst: MarketInstrument =
+            lastClose && lastClose > 0 ? { ...bestInst, basePrice: lastClose, priceSource: 'live' } : bestInst;
+          confirmedSig = analyzeMarket(
+            syncedInst,
+            timeframeRef.current,
+            freshPayload.candles,
+            riskRef.current,
+            bestInst.symbol === selectedSymbolRef.current,
+            bestInst.symbol === selectedSymbolRef.current ? realMtfRef.current : undefined
+          );
+          if (bestInst.symbol === selectedSymbolRef.current) {
+            setCandles(freshPayload.candles);
+            setCandleSource(freshPayload.source);
+            candleSourceRef.current = freshPayload.source;
+          }
+        }
+      }
+
+      if (confirmedSig.direction !== 'BUY' && confirmedSig.direction !== 'SELL') {
+        setLastQuickRunStatus(`${confirmedSig.symbol} faded to ${confirmedSig.direction} on refresh — skipped.`);
+        return;
+      }
+      if (confirmedSig.confidence < minConf) {
+        setLastQuickRunStatus(`${confirmedSig.symbol} dropped to ${confirmedSig.confidence}% (<${minConf}%) — skipped.`);
+        return;
+      }
+
+      setSelectedSymbol(confirmedSig.symbol);
+      setSignal(confirmedSig);
+      setLastQuickRunStatus(
+        `Confirming best signal ${confirmedSig.direction} ${confirmedSig.symbol} (${confirmedSig.confidence}%) across all AI + quant engines...`
+      );
+
+      const report = await handleRequestAiAnalysis(confirmedSig);
+      if (!quickRunRef.current) return;
+
+      if (!report) {
+        setLastQuickRunStatus(`AI ensemble check unavailable for ${confirmedSig.symbol} — trade skipped for safety.`);
+        return;
+      }
+
+      const aiDir = report.consensus?.direction;
+      const aiOpposes =
+        (confirmedSig.direction === 'BUY' && aiDir === 'SELL') ||
+        (confirmedSig.direction === 'SELL' && aiDir === 'BUY');
+      if (report.verdict === 'Stand Aside' || aiOpposes) {
+        setLastQuickRunStatus(
+          `Skipped ${confirmedSig.direction} ${confirmedSig.symbol}: AI ensemble advised ${aiOpposes ? aiDir : 'Stand Aside'}.`
+        );
+        return;
+      }
+
+      const opened = openTradeFromSignal(confirmedSig, confirmedSig.direction, 'AUTO');
+      const liveMt5 =
+        mt5AutoTradeRef.current &&
+        mt5StatusRef.current?.status === 'connected' &&
+        Boolean(mt5StatusRef.current?.trade_allowed);
+      if (opened) {
+        const engineCount = report.consensus?.activeEngines ?? 0;
+        setLastQuickRunStatus(
+          `Opened ${confirmedSig.direction} ${confirmedSig.symbol} (${confirmedSig.confidence}% · ${engineCount} engines) → ${
+            liveMt5 ? 'MT5 Live + Paper' : 'Paper Mode'
+          }${recoveryActive ? ' · 50% recovery size' : ''}`
+        );
+      } else {
+        setLastQuickRunStatus(
+          `${confirmedSig.symbol} blocked by risk/spread/news/duplicate filter — waiting.`
+        );
+      }
+    } finally {
+      quickRunInFlightRef.current = false;
+      setQuickRunBusy(false);
+    }
+  }, [addToast, fetchLiveCandles, isSymbolNewsBlocked, openTradeFromSignal, runMarketWideScan]);
+
+  const handleToggleRunQuick = useCallback(() => {
+    if (quickRunRef.current) {
+      setQuickRunEnabled(false);
+      setLastQuickRunStatus('Quick Money Bot paused by user.');
+      addToast('Run Quick Stopped', 'Automatic quick scanning & trade entries stopped.', 'info');
+      return;
+    }
+
+    setRiskSettings((prev) => ({
+      ...prev,
+      quickProfitMode: true,
+      longHoldModeOnly: false,
+    }));
+
+    const connected = mt5StatusRef.current?.status === 'connected';
+    const tradeAllowed = Boolean(mt5StatusRef.current?.trade_allowed);
+
+    if (connected && tradeAllowed) {
+      setMt5AutoTradeEnabled(true);
+      mt5AutoTradeRef.current = true;
+      setLastQuickRunStatus(
+        `MT5 Live active (${mt5StatusRef.current?.broker || 'Connected'} · $${(mt5StatusRef.current?.balance ?? riskRef.current.accountBalance).toFixed(2)}) — scanning best signal...`
+      );
+      addToast(
+        'Run Quick Started (MT5 LIVE)',
+        `Connected to ${mt5StatusRef.current?.broker || 'MT5'}. Scanning all engines and executing best confirmed signal with SL/TP1-TP3 protection.`,
+        'success'
+      );
+    } else if (connected && !tradeAllowed) {
+      setMt5AutoTradeEnabled(false);
+      mt5AutoTradeRef.current = false;
+      setLastQuickRunStatus('MT5 connected, but Algo Trading is OFF in MT5 Desktop — running Paper Mode.');
+      addToast(
+        'MT5 Algo Trading Disabled',
+        'Enable "Algo Trading" inside MetaTrader 5 Desktop for live orders. Running in Paper Mode for now.',
+        'warning'
+      );
+    } else {
+      setMt5AutoTradeEnabled(false);
+      mt5AutoTradeRef.current = false;
+      setLastQuickRunStatus('Running in Paper Mode — connect your Windows MT5 Bridge in Settings for live orders.');
+      addToast(
+        'Run Quick Started (Paper Mode)',
+        'MT5 Bridge is not connected. Open Settings → MT5 Bridge to send real broker orders.',
+        'info'
+      );
+    }
+
+    setQuickRunEnabled(true);
+  }, [addToast]);
+
+  // Quick Money continuous cycle when Run Quick is active
+  useEffect(() => {
+    if (!quickRunEnabled) {
+      setQuickRunCountdown(Math.max(15, Math.min(300, riskRef.current.quickReentrySeconds || 30)));
+      return;
+    }
+
+    const cycleSec = Math.max(15, Math.min(300, riskSettings.quickReentrySeconds || 30));
+    let remaining = cycleSec;
+    setQuickRunCountdown(remaining);
+    void runQuickCycle();
+
+    const tickId = setInterval(() => {
+      if (quickRunInFlightRef.current) return;
+      remaining -= 1;
+      if (remaining <= 0) {
+        remaining = cycleSec;
+        setQuickRunCountdown(remaining);
+        void runQuickCycle();
+      } else {
+        setQuickRunCountdown(remaining);
+      }
+    }, 1000);
+
+    return () => {
+      clearInterval(tickId);
+    };
+  }, [quickRunEnabled, riskSettings.quickReentrySeconds, runQuickCycle]);
 
   const handleAnalyzeNews = useCallback(async () => {
     const eventsToAnalyze = economicEventsRef.current;
@@ -2421,6 +2656,33 @@ export default function App() {
                         : 'Run Auto-Analyze'}
                     </button>
 
+                    <button
+                      onClick={handleToggleRunQuick}
+                      title="Start Quick Money mode: scans live markets with all 12 strategies, confirms the best signal across all live AI & quant engines, and auto-opens with SL/TP1-TP3 (sends real MT5 orders when connected & Algo Trading is ON)"
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+                        quickRunEnabled
+                          ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                          : mt5Status?.status === 'connected' && mt5Status.trade_allowed
+                            ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                            : 'bg-violet-600 hover:bg-violet-500 text-white'
+                      }`}
+                    >
+                      {quickRunBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : quickRunEnabled ? (
+                        <Pause className="w-3.5 h-3.5" />
+                      ) : (
+                        <Zap className="w-3.5 h-3.5" />
+                      )}
+                      {quickRunEnabled
+                        ? quickRunBusy
+                          ? 'Scanning Best Signal...'
+                          : `Stop Quick (${quickRunCountdown}s)`
+                        : mt5Status?.status === 'connected' && mt5Status.trade_allowed
+                          ? 'Run Quick (MT5 Live)'
+                          : 'Run Quick (Paper)'}
+                    </button>
+
                     <select
                       value={autoAnalyzeIntervalSec}
                       onChange={(e) => {
@@ -2477,6 +2739,39 @@ export default function App() {
                     </button>
                   </div>
                 </div>
+
+                {(quickRunEnabled || lastQuickRunStatus) && (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11px] ${
+                      mt5Status?.status === 'connected' && mt5Status.trade_allowed && mt5AutoTradeEnabled
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                        : 'border-violet-500/35 bg-violet-500/10 text-violet-200'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <Zap className="w-3.5 h-3.5 shrink-0" />
+                      <span className="font-semibold whitespace-nowrap">
+                        {mt5Status?.status === 'connected' && mt5Status.trade_allowed && mt5AutoTradeEnabled
+                          ? 'Quick Money · MT5 Live'
+                          : 'Quick Money · Paper Mode'}
+                      </span>
+                      <span className="text-slate-300 truncate">{lastQuickRunStatus}</span>
+                      {todayConsecutiveLosses > 0 && (
+                        <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 whitespace-nowrap">
+                          Recovery: 50% size · +5% min conf
+                        </span>
+                      )}
+                    </div>
+                    {mt5Status?.status !== 'connected' && (
+                      <button
+                        onClick={() => setShowSettingsModal(true)}
+                        className="rounded-md border border-slate-600 bg-[#0D1320] px-2.5 py-1 text-[11px] font-semibold text-sky-300 hover:border-sky-400 hover:text-white whitespace-nowrap shrink-0"
+                      >
+                        Connect MT5
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {/* Quick Market Switcher Buttons */}
                 <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/80">
