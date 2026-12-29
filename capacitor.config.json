@@ -4,10 +4,9 @@
   "webDir": "dist",
   "backgroundColor": "#0B0F17",
   "server": {
-    "url": "https://ais-pre-ksitftaeodm3cwcdisbw7w-413854698398.europe-west2.run.app",
+    "androidScheme": "https",
     "cleartext": false,
     "allowNavigation": [
-      "ais-pre-ksitftaeodm3cwcdisbw7w-413854698398.europe-west2.run.app",
       "*.tradingview.com",
       "*.tradingview-widget.com",
       "*.firebaseapp.com",

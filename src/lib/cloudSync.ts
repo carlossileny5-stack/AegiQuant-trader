@@ -57,17 +57,7 @@ export async function ensureUserProfile(
   const safeName = (displayName || safeEmail.split('@')[0] || 'Trader').trim().slice(0, 80) || 'Trader';
   let op: OperationType = OperationType.GET;
   try {
-    let snap;
-    const retryDelays = [1500, 3000];
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        snap = await getDoc(ref);
-        break;
-      } catch (err) {
-        if (!isTransientOfflineError(err) || attempt >= retryDelays.length) throw err;
-        await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
-      }
-    }
+    const snap = await getDoc(ref);
     if (!snap.exists()) {
       op = OperationType.CREATE;
       const status: UserAccountStatus = isBootstrappedAdmin || isPreApproved ? 'approved' : 'pending';

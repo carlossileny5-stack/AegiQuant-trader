@@ -50,6 +50,8 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+          test -f android/app/src/main/assets/public/index.html
+          ls -lh android/app/src/main/assets/public/
 
       - name: Build debug APK with Gradle
         working-directory: android

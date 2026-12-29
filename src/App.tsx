@@ -337,34 +337,54 @@ export default function App() {
 
   // Validate Firestore connectivity once on startup & track Google Sign-In state
   useEffect(() => {
-    void testConnection();
+    let disposed = false;
     let retryTimer: number | null = null;
+    let retryAttempt = 0;
+    let connectionChecked = false;
     const scheduleRetry = (targetUser: User) => {
+      if (disposed) return;
       if (retryTimer !== null) window.clearTimeout(retryTimer);
+      const delayMs = Math.min(60_000, 15_000 * Math.pow(2, retryAttempt));
+      retryAttempt = Math.min(retryAttempt + 1, 2);
       retryTimer = window.setTimeout(() => {
         retryTimer = null;
-        if (auth.currentUser?.uid === targetUser.uid && !cloudHydratedRef.current) {
-          void hydrateApprovedUser(targetUser).catch(() => undefined);
+        if (!disposed && auth.currentUser?.uid === targetUser.uid && !cloudHydratedRef.current) {
+          void hydrateApprovedUser(targetUser)
+            .then(() => {
+              retryAttempt = 0;
+            })
+            .catch(() => {
+              scheduleRetry(targetUser);
+            });
         }
-      }, 6000);
+      }, delayMs);
     };
 
     const unsub = onAuthStateChanged(auth, async (user) => {
+      if (disposed) return;
       setCloudUser(user);
       if (!user) {
         if (retryTimer !== null) {
           window.clearTimeout(retryTimer);
           retryTimer = null;
         }
+        retryAttempt = 0;
         setUserStatus(null);
         cloudHydratedRef.current = false;
         setAutoAnalyzeEnabled(false);
         setAuthReady(true);
+        if (!connectionChecked) {
+          connectionChecked = true;
+          void testConnection();
+        }
         return;
       }
+      connectionChecked = true;
       try {
         await hydrateApprovedUser(user);
+        retryAttempt = 0;
       } catch (err) {
+        if (disposed) return;
         const verifiedTrusted = Boolean(
           user.emailVerified &&
             (user.email?.toLowerCase() === ADMIN_EMAIL || isPreApprovedEmail(user.email))
@@ -383,19 +403,21 @@ export default function App() {
           addToast('Cloud sync issue', 'Signed in, but could not verify approval status.', 'warning');
         }
       } finally {
-        setAuthReady(true);
+        if (!disposed) setAuthReady(true);
       }
     });
 
     const handleOnline = () => {
+      retryAttempt = 0;
       const current = auth.currentUser;
-      if (current && !cloudHydratedRef.current) {
+      if (!disposed && current && !cloudHydratedRef.current) {
         void hydrateApprovedUser(current).catch(() => undefined);
       }
     };
     window.addEventListener('online', handleOnline);
 
     return () => {
+      disposed = true;
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       unsub();
       window.removeEventListener('online', handleOnline);

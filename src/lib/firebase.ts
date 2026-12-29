@@ -10,6 +10,9 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
+  memoryLocalCache,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -17,17 +20,35 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 
 function createFirestoreInstance(): Firestore {
+  const baseSettings = {
+    experimentalAutoDetectLongPolling: true,
+    experimentalLongPollingOptions: { timeoutSeconds: 30 },
+    ignoreUndefinedProperties: true,
+  };
   try {
     return initializeFirestore(
       app,
       {
-        experimentalAutoDetectLongPolling: true,
-        ignoreUndefinedProperties: true,
+        ...baseSettings,
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
       },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    try {
+      return initializeFirestore(
+        app,
+        {
+          ...baseSettings,
+          localCache: memoryLocalCache(),
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
   }
 }
 
@@ -107,24 +128,20 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<boolean> {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      await getDocFromServer(doc(db, 'test', 'connection'));
-      return true;
-    } catch (error) {
-      if (isTransientOfflineError(error)) {
-        if (attempt === 0) {
-          await new Promise((resolve) => setTimeout(resolve, 1200));
-          continue;
-        }
-        console.warn('Firestore is currently unreachable or offline; continuing in local mode until reconnected.');
-        return false;
-      }
-      // A permission-denied response confirms Firestore is reachable and online.
-      return true;
-    }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
   }
-  return false;
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    return true;
+  } catch (error) {
+    if (isTransientOfflineError(error)) {
+      console.warn('Firestore is currently unreachable or offline; continuing in local cached mode until reconnected.');
+      return false;
+    }
+    // A permission-denied response confirms Firestore is reachable and online.
+    return true;
+  }
 }
 
 export async function signInWithGoogle() {
