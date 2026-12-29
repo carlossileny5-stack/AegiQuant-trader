@@ -22,12 +22,12 @@ Because this web workspace does **not** include Java (JDK), Gradle, or the Andro
 ## Option 3 — Compile APK Automatically via GitHub Actions
 This project includes:
 - `capacitor.config.json` (configured for `com.aegisquant.trader` and your live HTTPS backend so all `/api/*` market feeds, news, and AI endpoints work)
-- `.github/workflows/build-android-apk.yml` (compiles `app-debug.apk` in the cloud using Node 22 + Java 21 + Gradle)
+- `.github/workflows/build-android-apk.yml` (compiles `app-debug.apk` for free in the cloud using Node 24 + Java 21 + Gradle)
 
 Steps:
 1. Push this project to a GitHub repository.
-2. Open the **Actions** tab → select **Build Android APK** → click **Run workflow**.
-3. When it finishes (~3–4 min), download **`AegisQuant-Trader-Android-APK`** from the workflow run's **Artifacts** section.
-4. Unzip it on your Android phone and install `app-debug.apk` (allow "Install unknown apps" when prompted).
+2. Open the **Actions** tab → select **Build Android APK** → click **Run workflow** (or wait for the automatic push build).
+3. When it finishes (~3–4 min), download **`AegisQuant-Trader-Android-APK`** (`app-debug.apk`) directly from the workflow run's **Artifacts** section.
+4. Tap `app-debug.apk` on your Android phone to install (allow "Install unknown apps" when prompted).
 
-> If you later deploy your server to a different HTTPS domain, update `server.url` in `capacitor.config.json` before running the workflow.
+> No paid Publish plan is required for Option 1 or Option 3. If you later host your backend on another free HTTPS server (such as Render or Railway), update `server.url` in `capacitor.config.json` before running the workflow.
