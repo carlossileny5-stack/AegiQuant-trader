@@ -1,0 +1,212 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Authenticated trader profile metadata. No brokerage passwords or API keys are stored.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "blocked"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "displayName", "email", "status", "createdAt", "updatedAt"]
+    },
+    "TradingSettings": {
+      "title": "Trading Settings",
+      "description": "Per-user synced risk parameters and trading preferences.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "accountBalance": { "type": "number" },
+        "riskPerTradePct": { "type": "number" },
+        "dailyLossLimitPct": { "type": "number" },
+        "maxOpenTrades": { "type": "integer" },
+        "maxSpreadPips": { "type": "number" },
+        "maxDrawdownPct": { "type": "number" },
+        "newsRestrictionEnabled": { "type": "boolean" },
+        "preventDuplicateTrades": { "type": "boolean" },
+        "autoBreakEvenAtTp1": { "type": "boolean" },
+        "trailingStopEnabled": { "type": "boolean" },
+        "trailingAtrMultiplier": { "type": "number" },
+        "minAutoConfidence": { "type": "number" },
+        "longHoldModeOnly": { "type": "boolean" },
+        "longHoldBuyOnly": { "type": "boolean" },
+        "quickProfitMode": { "type": "boolean" },
+        "quickProfitTargetUsd": { "type": "number" },
+        "quickMaxLossPerTradeUsd": { "type": "number" },
+        "quickMaxSessionLossUsd": { "type": "number" },
+        "quickMaxConsecutiveLosses": { "type": "integer" },
+        "quickAutoCloseAtTp1": { "type": "boolean" },
+        "quickReentrySeconds": { "type": "integer" },
+        "closeAllOnTpOrSl": { "type": "boolean" },
+        "tradingMode": {
+          "type": "string",
+          "enum": ["both", "auto", "manual"]
+        },
+        "peakEquity": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "accountBalance",
+        "riskPerTradePct",
+        "dailyLossLimitPct",
+        "maxOpenTrades",
+        "maxSpreadPips",
+        "maxDrawdownPct",
+        "newsRestrictionEnabled",
+        "preventDuplicateTrades",
+        "autoBreakEvenAtTp1",
+        "trailingStopEnabled",
+        "trailingAtrMultiplier",
+        "minAutoConfidence",
+        "longHoldModeOnly",
+        "longHoldBuyOnly",
+        "quickProfitMode",
+        "quickProfitTargetUsd",
+        "quickMaxLossPerTradeUsd",
+        "quickMaxSessionLossUsd",
+        "quickMaxConsecutiveLosses",
+        "quickAutoCloseAtTp1",
+        "quickReentrySeconds",
+        "closeAllOnTpOrSl",
+        "tradingMode",
+        "peakEquity",
+        "updatedAt"
+      ]
+    },
+    "BrokerProfile": {
+      "title": "MT5 Broker Profile",
+      "description": "Saved non-secret MT5 broker/server profile label. Never stores account passwords or API tokens.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "brokerName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "serverName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "accountLabel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "accountType": {
+          "type": "string",
+          "enum": ["Demo", "Real (Live)"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "brokerName", "serverName", "accountLabel", "accountType", "createdAt", "updatedAt"]
+    },
+    "ClosedTradeRecord": {
+      "title": "Closed Trade Record",
+      "description": "Archived closed trade journal entry owned by a single authenticated trader.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "symbol": { "type": "string", "maxLength": 20 },
+        "category": {
+          "type": "string",
+          "enum": ["Forex", "Gold & Metals", "Indices", "Crypto", "Stocks"]
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["BUY", "SELL"]
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["AUTO", "MANUAL"]
+        },
+        "lots": { "type": "number" },
+        "entryPrice": { "type": "number" },
+        "exitPrice": { "type": "number" },
+        "initialStopLoss": { "type": "number" },
+        "confidence": { "type": "number" },
+        "timeframe": { "type": "string", "maxLength": 8 },
+        "openedAt": { "type": "number" },
+        "closedAt": { "type": "number" },
+        "exitReason": { "type": "string", "maxLength": 40 },
+        "pnlUsd": { "type": "number" },
+        "pnlPips": { "type": "number" },
+        "rMultiple": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "symbol",
+        "category",
+        "direction",
+        "mode",
+        "lots",
+        "entryPrice",
+        "exitPrice",
+        "initialStopLoss",
+        "confidence",
+        "timeframe",
+        "openedAt",
+        "closedAt",
+        "exitReason",
+        "pnlUsd",
+        "pnlPips",
+        "rMultiple",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile metadata restricted strictly to the owner."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/TradingSettings" },
+      "description": "Synced risk guards and trading preferences for the authenticated owner."
+    },
+    "/users/{userId}/brokerProfiles/{profileId}": {
+      "schema": { "$ref": "#/entities/BrokerProfile" },
+      "description": "Saved non-secret MT5 broker server labels (FxPro, XM, Exness, etc.)."
+    },
+    "/users/{userId}/closedTrades/{tradeId}": {
+      "schema": { "$ref": "#/entities/ClosedTradeRecord" },
+      "description": "Per-user trade history journal entries for cross-device sync."
+    }
+  }
+}

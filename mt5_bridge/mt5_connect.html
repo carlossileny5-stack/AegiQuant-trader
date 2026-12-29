@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Connect MT5 Account — AegisQuant Bridge</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0b1120;
+      color: #f8fafc;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      margin: 0;
+      padding: 24px 16px;
+    }
+    .card {
+      background: #111827;
+      border: 1px solid #1e293b;
+      padding: 24px;
+      border-radius: 14px;
+      width: 100%;
+      max-width: 420px;
+      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.45);
+    }
+    h2 { margin: 0 0 6px; font-size: 1.25rem; }
+    .sub { margin: 0 0 18px; font-size: 0.8rem; color: #94a3b8; line-height: 1.45; }
+    label { display: block; margin-top: 12px; font-size: 0.8rem; color: #cbd5e1; font-weight: 500; }
+    input {
+      width: 100%;
+      padding: 10px 12px;
+      margin-top: 5px;
+      border-radius: 8px;
+      border: 1px solid #334155;
+      background: #0d1320;
+      color: #f8fafc;
+      font-size: 0.88rem;
+    }
+    input:focus { outline: none; border-color: #3b82f6; }
+    .actions { display: flex; gap: 10px; margin-top: 18px; }
+    button {
+      flex: 1;
+      padding: 11px 14px;
+      border: none;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 0.88rem;
+      cursor: pointer;
+    }
+    #connectBtn { background: #10b981; color: #052e16; }
+    #connectBtn:hover { background: #34d399; }
+    #disconnectBtn { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    #status {
+      margin-top: 16px;
+      padding: 12px;
+      border-radius: 8px;
+      font-size: 0.84rem;
+      line-height: 1.5;
+      display: none;
+    }
+    .ok { background: #064e3b; color: #a7f3d0; border: 1px solid #047857; }
+    .err { background: #7f1d1d; color: #fecaca; border: 1px solid #b91c1c; }
+    .row { display: flex; justify-content: space-between; gap: 8px; }
+    .note { margin-top: 14px; font-size: 0.72rem; color: #64748b; line-height: 1.45; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Link MetaTrader 5 Account</h2>
+    <p class="sub">
+      Connects directly to your local Windows <code>mt5_bridge.py</code> service. Passwords are sent only to your own bridge and never saved.
+    </p>
+
+    <label for="bridgeUrl">Bridge Server URL</label>
+    <input id="bridgeUrl" type="url" value="http://127.0.0.1:8000" placeholder="http://127.0.0.1:8000" />
+
+    <label for="bridgeToken">Optional Bridge Token (if MT5_BRIDGE_TOKEN is set)</label>
+    <input id="bridgeToken" type="password" placeholder="Leave blank if unset" autocomplete="off" />
+
+    <label for="login">MT5 Login ID</label>
+    <input id="login" type="number" placeholder="e.g. 50129384" />
+
+    <label for="password">Password (Master or Investor)</label>
+    <input id="password" type="password" placeholder="Enter MT5 password" autocomplete="off" />
+
+    <label for="server">Broker Server Name</label>
+    <input id="server" type="text" placeholder="e.g. Exness-MT5Trial7" />
+
+    <div class="actions">
+      <button id="connectBtn" type="button">Connect Broker</button>
+      <button id="disconnectBtn" type="button">Disconnect</button>
+    </div>
+
+    <div id="status" role="status" aria-live="polite"></div>
+
+    <p class="note">
+      Reminder: Keep <strong>Algo Trading</strong> enabled inside MetaTrader 5 Desktop on Windows to allow live order execution.
+    </p>
+  </div>
+
+  <script>
+    const statusEl = document.getElementById("status");
+    const connectBtn = document.getElementById("connectBtn");
+    const disconnectBtn = document.getElementById("disconnectBtn");
+
+    function showStatus(isOk, lines) {
+      statusEl.className = isOk ? "ok" : "err";
+      statusEl.textContent = "";
+      lines.forEach(([label, value]) => {
+        const div = document.createElement("div");
+        div.className = value === undefined ? "" : "row";
+        if (value === undefined) {
+          div.textContent = label;
+        } else {
+          const k = document.createElement("span");
+          k.textContent = label;
+          const v = document.createElement("strong");
+          v.textContent = String(value);
+          div.appendChild(k);
+          div.appendChild(v);
+        }
+        statusEl.appendChild(div);
+      });
+      statusEl.style.display = "block";
+    }
+
+    function getBridgeBase() {
+      const raw = document.getElementById("bridgeUrl").value.trim().replace(/\/+$/, "");
+      if (!/^https?:\/\//i.test(raw)) {
+        throw new Error("Bridge URL must start with http:// or https://");
+      }
+      return raw;
+    }
+
+    function buildHeaders() {
+      const headers = { "Content-Type": "application/json" };
+      const token = document.getElementById("bridgeToken").value.trim();
+      if (token) headers["X-Bridge-Token"] = token;
+      return headers;
+    }
+
+    connectBtn.addEventListener("click", async () => {
+      connectBtn.disabled = true;
+      statusEl.style.display = "none";
+      const passwordInput = document.getElementById("password");
+      try {
+        const base = getBridgeBase();
+        const loginVal = Number(document.getElementById("login").value);
+        const passwordVal = passwordInput.value;
+        const serverVal = document.getElementById("server").value.trim();
+        if (!Number.isInteger(loginVal) || loginVal <= 0) {
+          throw new Error("Enter a valid numeric MT5 Login ID.");
+        }
+        if (!passwordVal) throw new Error("Enter your MT5 password.");
+        if (!serverVal) throw new Error("Enter your broker server name.");
+
+        const res = await fetch(`${base}/api/connect-mt5`, {
+          method: "POST",
+          headers: buildHeaders(),
+          body: JSON.stringify({ login: loginVal, password: passwordVal, server: serverVal }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Connection failed.");
+        passwordInput.value = "";
+        showStatus(true, [
+          ["Broker", data.broker],
+          ["Account", `${data.account} (${data.server})`],
+          ["Balance", `${Number(data.balance).toFixed(2)} ${data.currency}`],
+          ["Equity", `${Number(data.equity).toFixed(2)} ${data.currency}`],
+          ["Auto-Trade", data.trade_allowed ? "Enabled" : "Disabled (Read-Only / Algo OFF)"],
+        ]);
+      } catch (err) {
+        showStatus(false, [err instanceof Error ? err.message : "Unable to reach MT5 bridge."]);
+      } finally {
+        connectBtn.disabled = false;
+      }
+    });
+
+    disconnectBtn.addEventListener("click", async () => {
+      disconnectBtn.disabled = true;
+      try {
+        const base = getBridgeBase();
+        const res = await fetch(`${base}/api/disconnect-mt5`, {
+          method: "POST",
+          headers: buildHeaders(),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.detail || "Disconnect failed.");
+        }
+        showStatus(true, [["Disconnected from MetaTrader 5."]]);
+      } catch (err) {
+        showStatus(false, [err instanceof Error ? err.message : "Unable to disconnect."]);
+      } finally {
+        disconnectBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

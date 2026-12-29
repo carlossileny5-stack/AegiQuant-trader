@@ -1,0 +1,6 @@
+{
+  "name": "AegisQuant Trader",
+  "description": "Multi-asset AI Forex & Market Trading Terminal with 12-strategy confluence scanning, automatic and manual execution, TP1-TP3 and trailing stop management, risk protection, and live interactive charts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

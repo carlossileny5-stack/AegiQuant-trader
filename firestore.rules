@@ -1,0 +1,264 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    // Bootstrapped owner/admin (strictly requires verified email)
+    function isAdmin() {
+      return isVerified() && request.auth.token.email == 'carlossileny5@gmail.com';
+    }
+
+    function isPreApprovedEmail() {
+      return isVerified() && request.auth.token.email == 'mingokhoza@gmail.com';
+    }
+
+    function isApprovedUser(userId) {
+      return isAdmin() || (
+        isVerifiedOwner(userId)
+        && exists(/databases/$(database)/documents/users/$(userId))
+        && (
+          get(/databases/$(database)/documents/users/$(userId)).data.status == 'approved'
+          || (
+            isPreApprovedEmail()
+            && get(/databases/$(database)/documents/users/$(userId)).data.status != 'blocked'
+          )
+        )
+      );
+    }
+
+    // Validation Blueprints (no resource/diff checks inside helpers)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'email', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'email', 'status', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.status in ['pending', 'approved', 'blocked']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTradingSettings(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'accountBalance', 'riskPerTradePct', 'dailyLossLimitPct',
+          'maxOpenTrades', 'maxSpreadPips', 'maxDrawdownPct', 'newsRestrictionEnabled',
+          'preventDuplicateTrades', 'autoBreakEvenAtTp1', 'trailingStopEnabled',
+          'trailingAtrMultiplier', 'minAutoConfidence', 'longHoldModeOnly',
+          'longHoldBuyOnly', 'quickProfitMode', 'quickProfitTargetUsd',
+          'quickMaxLossPerTradeUsd', 'quickMaxSessionLossUsd', 'quickMaxConsecutiveLosses',
+          'quickAutoCloseAtTp1', 'quickReentrySeconds', 'closeAllOnTpOrSl',
+          'tradingMode', 'peakEquity', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'accountBalance', 'riskPerTradePct', 'dailyLossLimitPct',
+          'maxOpenTrades', 'maxSpreadPips', 'maxDrawdownPct', 'newsRestrictionEnabled',
+          'preventDuplicateTrades', 'autoBreakEvenAtTp1', 'trailingStopEnabled',
+          'trailingAtrMultiplier', 'minAutoConfidence', 'longHoldModeOnly',
+          'longHoldBuyOnly', 'quickProfitMode', 'quickProfitTargetUsd',
+          'quickMaxLossPerTradeUsd', 'quickMaxSessionLossUsd', 'quickMaxConsecutiveLosses',
+          'quickAutoCloseAtTp1', 'quickReentrySeconds', 'closeAllOnTpOrSl',
+          'tradingMode', 'peakEquity', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128
+        && data.accountBalance is number && data.accountBalance >= 0 && data.accountBalance <= 100000000
+        && data.riskPerTradePct is number && data.riskPerTradePct > 0 && data.riskPerTradePct <= 10
+        && data.dailyLossLimitPct is number && data.dailyLossLimitPct > 0 && data.dailyLossLimitPct <= 100
+        && data.maxOpenTrades is number && data.maxOpenTrades >= 1 && data.maxOpenTrades <= 50
+        && data.maxSpreadPips is number && data.maxSpreadPips >= 0 && data.maxSpreadPips <= 100
+        && data.maxDrawdownPct is number && data.maxDrawdownPct > 0 && data.maxDrawdownPct <= 100
+        && data.newsRestrictionEnabled is bool
+        && data.preventDuplicateTrades is bool
+        && data.autoBreakEvenAtTp1 is bool
+        && data.trailingStopEnabled is bool
+        && data.trailingAtrMultiplier is number && data.trailingAtrMultiplier >= 0.5 && data.trailingAtrMultiplier <= 10
+        && data.minAutoConfidence is number && data.minAutoConfidence >= 50 && data.minAutoConfidence <= 100
+        && data.longHoldModeOnly is bool
+        && data.longHoldBuyOnly is bool
+        && data.quickProfitMode is bool
+        && data.quickProfitTargetUsd is number && data.quickProfitTargetUsd >= 1 && data.quickProfitTargetUsd <= 100000
+        && data.quickMaxLossPerTradeUsd is number && data.quickMaxLossPerTradeUsd >= 1 && data.quickMaxLossPerTradeUsd <= 100000
+        && data.quickMaxSessionLossUsd is number && data.quickMaxSessionLossUsd >= 1 && data.quickMaxSessionLossUsd <= 1000000
+        && data.quickMaxConsecutiveLosses is number && data.quickMaxConsecutiveLosses >= 1 && data.quickMaxConsecutiveLosses <= 50
+        && data.quickAutoCloseAtTp1 is bool
+        && data.quickReentrySeconds is number && data.quickReentrySeconds >= 1 && data.quickReentrySeconds <= 300
+        && data.closeAllOnTpOrSl is bool
+        && data.tradingMode in ['both', 'auto', 'manual']
+        && data.peakEquity is number && data.peakEquity >= 0 && data.peakEquity <= 100000000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBrokerProfile(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'brokerName', 'serverName', 'accountLabel', 'accountType', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'brokerName', 'serverName', 'accountLabel', 'accountType', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128
+        && data.brokerName is string && data.brokerName.size() >= 1 && data.brokerName.size() <= 64
+        && data.serverName is string && data.serverName.size() >= 1 && data.serverName.size() <= 80
+        && data.accountLabel is string && data.accountLabel.size() >= 1 && data.accountLabel.size() <= 64
+        && data.accountType in ['Demo', 'Real (Live)']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClosedTrade(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'symbol', 'category', 'direction', 'mode', 'lots', 'entryPrice', 'exitPrice',
+          'initialStopLoss', 'confidence', 'timeframe', 'openedAt', 'closedAt', 'exitReason',
+          'pnlUsd', 'pnlPips', 'rMultiple', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'symbol', 'category', 'direction', 'mode', 'lots', 'entryPrice', 'exitPrice',
+          'initialStopLoss', 'confidence', 'timeframe', 'openedAt', 'closedAt', 'exitReason',
+          'pnlUsd', 'pnlPips', 'rMultiple', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128
+        && data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 20
+        && data.category in ['Forex', 'Gold & Metals', 'Indices', 'Crypto', 'Stocks']
+        && data.direction in ['BUY', 'SELL']
+        && data.mode in ['AUTO', 'MANUAL']
+        && data.lots is number && data.lots > 0 && data.lots <= 1000
+        && data.entryPrice is number && data.entryPrice > 0
+        && data.exitPrice is number && data.exitPrice > 0
+        && data.initialStopLoss is number && data.initialStopLoss > 0
+        && data.confidence is number && data.confidence >= 0 && data.confidence <= 100
+        && data.timeframe is string && data.timeframe.size() >= 1 && data.timeframe.size() <= 8
+        && data.openedAt is number && data.openedAt > 0
+        && data.closedAt is number && data.closedAt >= data.openedAt
+        && data.exitReason is string && data.exitReason.size() >= 1 && data.exitReason.size() <= 40
+        && data.pnlUsd is number
+        && data.pnlPips is number
+        && data.rMultiple is number
+        && data.createdAt is timestamp;
+    }
+
+    // /users/{userId} — private owner profile (PII email restricted to owner or verified admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+            ? incoming().status in ['approved', 'pending', 'blocked']
+            : isPreApprovedEmail()
+              ? incoming().status == 'approved'
+              : incoming().status == 'pending'
+        );
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().email == existing().email
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'displayName', 'updatedAt']))
+          || (isOwner(userId) && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+      allow delete: if false;
+
+      // /users/{userId}/settings/{settingId}
+      match /settings/{settingId} {
+        allow get: if isValidId(userId) && isValidId(settingId) && (isAdmin() || isOwner(userId));
+        allow list: if isAdmin() || (isOwner(userId) && existing().ownerId == request.auth.uid);
+        allow create: if isValidId(userId)
+          && isValidId(settingId)
+          && isApprovedUser(userId)
+          && isValidTradingSettings(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(settingId)
+          && isApprovedUser(userId)
+          && isValidTradingSettings(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'accountBalance', 'riskPerTradePct', 'dailyLossLimitPct', 'maxOpenTrades',
+            'maxSpreadPips', 'maxDrawdownPct', 'newsRestrictionEnabled', 'preventDuplicateTrades',
+            'autoBreakEvenAtTp1', 'trailingStopEnabled', 'trailingAtrMultiplier', 'minAutoConfidence',
+            'longHoldModeOnly', 'longHoldBuyOnly', 'quickProfitMode', 'quickProfitTargetUsd',
+            'quickMaxLossPerTradeUsd', 'quickMaxSessionLossUsd', 'quickMaxConsecutiveLosses',
+            'quickAutoCloseAtTp1', 'quickReentrySeconds', 'closeAllOnTpOrSl',
+            'tradingMode', 'peakEquity', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(settingId) && isAdmin();
+      }
+
+      // /users/{userId}/brokerProfiles/{profileId} (non-secret labels only)
+      match /brokerProfiles/{profileId} {
+        allow get: if isValidId(userId) && isValidId(profileId) && (isAdmin() || isOwner(userId));
+        allow list: if isAdmin() || (isOwner(userId) && existing().ownerId == request.auth.uid);
+        allow create: if isValidId(userId)
+          && isValidId(profileId)
+          && isApprovedUser(userId)
+          && isValidBrokerProfile(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(profileId)
+          && isApprovedUser(userId)
+          && isValidBrokerProfile(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'brokerName', 'serverName', 'accountLabel', 'accountType', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(profileId) && (isApprovedUser(userId) || isAdmin());
+      }
+
+      // /users/{userId}/closedTrades/{tradeId}
+      match /closedTrades/{tradeId} {
+        allow get: if isValidId(userId) && isValidId(tradeId) && (isAdmin() || isOwner(userId));
+        allow list: if isAdmin() || (isOwner(userId) && existing().ownerId == request.auth.uid);
+        allow create: if isValidId(userId)
+          && isValidId(tradeId)
+          && isApprovedUser(userId)
+          && isValidClosedTrade(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(tradeId) && isAdmin();
+      }
+    }
+  }
+}
