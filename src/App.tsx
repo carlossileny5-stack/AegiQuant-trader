@@ -2600,21 +2600,10 @@ export default function App() {
                 </span>
               )}
             </button>
-            <button
-              onClick={handleToggleAutoAnalyze}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                autoAnalyzeEnabled
-                  ? 'bg-amber-600 hover:bg-amber-500 text-white'
-                  : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-              }`}
-            >
-              {autoAnalyzeEnabled ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              <span>{autoAnalyzeEnabled ? `Auto-Analyze (${autoAnalyzeCountdown}s)` : 'Auto-Analyze'}</span>
-            </button>
 
             <button
               onClick={() => setShowEmergencyModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600/90 hover:bg-rose-500 text-white transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600/90 hover:bg-rose-500 text-white transition-colors whitespace-nowrap shrink-0"
             >
               <AlertOctagon className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Stop All</span>
@@ -2623,7 +2612,7 @@ export default function App() {
             <div className="relative">
               <button
                 onClick={() => setShowHeaderMenu((prev) => !prev)}
-                title="More options (Settings, Cloud, Admin Users)"
+                title="More options (Auto-Analyze, Settings, Cloud, Admin Users)"
                 aria-label="More options"
                 aria-expanded={showHeaderMenu}
                 className="inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-700 bg-[#111827] hover:bg-slate-800 text-slate-200 transition-colors shrink-0"
@@ -2637,7 +2626,29 @@ export default function App() {
                     className="fixed inset-0 z-40"
                     onClick={() => setShowHeaderMenu(false)}
                   />
-                  <div className="absolute right-0 mt-2 w-56 z-50 rounded-xl border border-slate-700 bg-[#111827] shadow-2xl py-1.5 text-xs">
+                  <div className="absolute right-0 mt-2 w-60 z-50 rounded-xl border border-slate-700 bg-[#111827] shadow-2xl py-1.5 text-xs">
+                    <button
+                      onClick={() => {
+                        setShowHeaderMenu(false);
+                        handleToggleAutoAnalyze();
+                      }}
+                      className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left hover:bg-slate-800 transition-colors border-b border-slate-800 mb-1 pb-2.5"
+                    >
+                      {autoAnalyzeEnabled ? (
+                        <Pause className="w-4 h-4 text-amber-400 shrink-0" />
+                      ) : (
+                        <Play className="w-4 h-4 text-emerald-400 shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <div className={`font-semibold ${autoAnalyzeEnabled ? 'text-amber-300' : 'text-emerald-300'}`}>
+                          {autoAnalyzeEnabled ? `Pause Auto-Analyze (${autoAnalyzeCountdown}s)` : 'Start Auto-Analyze'}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          {autoAnalyzeEnabled ? 'Live scanning active' : 'Tap to scan markets continuously'}
+                        </div>
+                      </div>
+                    </button>
+
                     <button
                       onClick={() => {
                         setShowHeaderMenu(false);
