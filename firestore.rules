@@ -36,13 +36,16 @@ service cloud.firestore {
       return isVerified() && request.auth.uid == userId;
     }
 
-    // Bootstrapped owner/admin (strictly requires verified email)
+    // Bootstrapped admins (strictly requires verified Google email — nobody else can list/manage users)
     function isAdmin() {
-      return isVerified() && request.auth.token.email == 'carlossileny5@gmail.com';
+      return isVerified() && request.auth.token.email.lower() in [
+        'carlossileny5@gmail.com',
+        'mingokhoza@gmail.com'
+      ];
     }
 
     function isPreApprovedEmail() {
-      return isVerified() && request.auth.token.email == 'mingokhoza@gmail.com';
+      return isVerified() && request.auth.token.email.lower() == 'mingokhoza@gmail.com';
     }
 
     function isApprovedUser(userId) {
@@ -174,7 +177,7 @@ service cloud.firestore {
       allow create: if isValidId(userId)
         && isVerifiedOwner(userId)
         && isValidUserProfile(incoming(), userId)
-        && incoming().email == request.auth.token.email
+        && incoming().email.lower() == request.auth.token.email.lower()
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (

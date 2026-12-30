@@ -14,6 +14,7 @@ import {
   LogOut,
   Mail,
   MessageCircle,
+  MoreVertical,
   Pause,
   Play,
   Radar,
@@ -35,8 +36,8 @@ import {
   testConnection,
 } from './lib/firebase';
 import {
-  ADMIN_EMAIL,
   ensureUserProfile,
+  isAdminEmail,
   isPreApprovedEmail,
   loadCloudClosedTrades,
   loadCloudTradingSettings,
@@ -193,6 +194,7 @@ export default function App() {
   });
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showAlertsDrawer, setShowAlertsDrawer] = useState(false);
+  const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [notifSettings, setNotifSettings] = useState<SignalNotificationSettings>(() =>
     loadNotificationSettings()
   );
@@ -265,7 +267,7 @@ export default function App() {
   const cloudHydratedRef = useRef(false);
   const syncedTradeIdsRef = useRef<Set<string>>(new Set());
   const isAdmin = Boolean(
-    cloudUser?.emailVerified && cloudUser.email?.toLowerCase() === ADMIN_EMAIL
+    cloudUser?.emailVerified && isAdminEmail(cloudUser.email)
   );
 
   // Refs for stable interval callbacks
@@ -395,7 +397,7 @@ export default function App() {
         if (disposed) return;
         const verifiedTrusted = Boolean(
           user.emailVerified &&
-            (user.email?.toLowerCase() === ADMIN_EMAIL || isPreApprovedEmail(user.email))
+            (isAdminEmail(user.email) || isPreApprovedEmail(user.email))
         );
         setUserStatus(verifiedTrusted ? 'approved' : 'pending');
         if (isTransientOfflineError(err)) {
@@ -2516,12 +2518,6 @@ export default function App() {
         {/* Quiet account summary at bottom of sidebar */}
         <div className="p-4 border-t border-slate-800 text-xs space-y-2">
           <div className="flex items-center justify-between text-slate-400">
-            <span>Paper Equity</span>
-            <span className="font-mono tabular-nums font-semibold text-slate-100">
-              ${currentEquity.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </span>
-          </div>
-          <div className="flex items-center justify-between text-slate-400">
             <span>Floating P&amp;L</span>
             <span className={`font-mono tabular-nums font-semibold ${floatingPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
               {floatingPnl >= 0 ? '+' : ''}${floatingPnl.toFixed(2)}
@@ -2579,23 +2575,9 @@ export default function App() {
             <span className="hidden lg:inline text-sm font-medium text-slate-400 whitespace-nowrap">
               {navItems.find((n) => n.id === activeTab)?.label}
             </span>
-            <span className="hidden sm:inline text-slate-700">·</span>
-            <span className="hidden sm:inline font-mono tabular-nums text-xs text-slate-300 whitespace-nowrap">
-              Equity ${currentEquity.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-            </span>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {isAdmin && (
-              <button
-                onClick={() => setActiveTab('admin')}
-                title="Approve or block signed-up users"
-                className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-500/40 bg-blue-600/15 text-blue-300 text-xs font-medium whitespace-nowrap shrink-0"
-              >
-                <Users className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Users</span>
-              </button>
-            )}
             <button
               onClick={() => setShowAlertsDrawer(true)}
               title="Signal Notifications & Alert History"
@@ -2619,22 +2601,6 @@ export default function App() {
               )}
             </button>
             <button
-              onClick={() => setShowSettingsModal(true)}
-              title="Settings, Twelve Data status, HTTPS Webhook & Risk Limits"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-[#111827] hover:bg-slate-800 text-slate-200 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-            >
-              <Settings className="w-3.5 h-3.5 text-slate-300" />
-              <span className="hidden md:inline">Settings</span>
-            </button>
-            <button
-              onClick={handleCloudAuthClick}
-              title={cloudUser ? `Signed in as ${cloudUser.email || 'Google User'}` : 'Sign in with Google to sync trades & settings in Firebase'}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-slate-700 bg-[#111827] hover:bg-slate-800 text-slate-200 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-            >
-              {cloudUser ? <LogOut className="w-3.5 h-3.5 text-emerald-400" /> : <LogIn className="w-3.5 h-3.5 text-sky-400" />}
-              <span className="hidden sm:inline">{cloudUser ? 'Cloud On' : 'Sign In'}</span>
-            </button>
-            <button
               onClick={handleToggleAutoAnalyze}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                 autoAnalyzeEnabled
@@ -2653,6 +2619,76 @@ export default function App() {
               <AlertOctagon className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Stop All</span>
             </button>
+
+            <div className="relative">
+              <button
+                onClick={() => setShowHeaderMenu((prev) => !prev)}
+                title="More options (Settings, Cloud, Admin Users)"
+                aria-label="More options"
+                aria-expanded={showHeaderMenu}
+                className="inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-700 bg-[#111827] hover:bg-slate-800 text-slate-200 transition-colors shrink-0"
+              >
+                <MoreVertical className="w-4 h-4" />
+              </button>
+
+              {showHeaderMenu && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setShowHeaderMenu(false)}
+                  />
+                  <div className="absolute right-0 mt-2 w-56 z-50 rounded-xl border border-slate-700 bg-[#111827] shadow-2xl py-1.5 text-xs">
+                    <button
+                      onClick={() => {
+                        setShowHeaderMenu(false);
+                        setShowSettingsModal(true);
+                      }}
+                      className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-slate-200 hover:bg-slate-800 transition-colors"
+                    >
+                      <Settings className="w-4 h-4 text-slate-300 shrink-0" />
+                      <span>Settings</span>
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        setShowHeaderMenu(false);
+                        void handleCloudAuthClick();
+                      }}
+                      className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-slate-200 hover:bg-slate-800 transition-colors"
+                    >
+                      {cloudUser ? (
+                        <LogOut className="w-4 h-4 text-emerald-400 shrink-0" />
+                      ) : (
+                        <LogIn className="w-4 h-4 text-sky-400 shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="font-medium">
+                          {cloudUser ? 'Cloud On (Sign Out)' : 'Sign In with Google'}
+                        </div>
+                        {cloudUser?.email && (
+                          <div className="text-[10px] text-slate-400 truncate">
+                            {cloudUser.email}
+                          </div>
+                        )}
+                      </div>
+                    </button>
+
+                    {isAdmin && (
+                      <button
+                        onClick={() => {
+                          setShowHeaderMenu(false);
+                          setActiveTab('admin');
+                        }}
+                        className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-blue-300 hover:bg-slate-800 transition-colors border-t border-slate-800 mt-1 pt-2.5"
+                      >
+                        <Users className="w-4 h-4 text-blue-400 shrink-0" />
+                        <span>Admin Users</span>
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         </header>
 
@@ -3377,6 +3413,32 @@ export default function App() {
                   Live management for open positions with automatic Break-Even and trailing stops, plus exportable closed trade history.
                 </p>
               </div>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="rounded-xl border border-slate-800 bg-[#111827] p-4">
+                  <div className="text-xs text-slate-400">Paper Equity</div>
+                  <div className="mt-1 font-mono tabular-nums text-xl font-semibold text-slate-100">
+                    ${currentEquity.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-[#111827] p-4">
+                  <div className="text-xs text-slate-400">Account Balance</div>
+                  <div className="mt-1 font-mono tabular-nums text-xl font-semibold text-slate-200">
+                    ${riskSettings.accountBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-[#111827] p-4">
+                  <div className="text-xs text-slate-400">Floating P&amp;L</div>
+                  <div className={`mt-1 font-mono tabular-nums text-xl font-semibold ${floatingPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                    {floatingPnl >= 0 ? '+' : ''}${floatingPnl.toFixed(2)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-[#111827] p-4">
+                  <div className="text-xs text-slate-400">Drawdown</div>
+                  <div className={`mt-1 font-mono tabular-nums text-xl font-semibold ${drawdownPct > riskSettings.maxDrawdownPct * 0.7 ? 'text-rose-400' : 'text-slate-200'}`}>
+                    {drawdownPct.toFixed(2)}%
+                  </div>
+                </div>
+              </div>
               <TradeTable
                 openPositions={openPositions}
                 closedTrades={closedTrades}
@@ -3552,6 +3614,20 @@ export default function App() {
               resendConfigured={Boolean(serverCaps.resendConfigured)}
               onNotify={addToast}
             />
+          )}
+          {activeTab === 'admin' && !isAdmin && (
+            <div className="rounded-xl border border-slate-800 bg-[#111827] p-6 text-center space-y-2">
+              <div className="text-sm font-semibold text-slate-100">Admin Access Restricted</div>
+              <p className="text-xs text-slate-400">
+                Only authorized administrators can view or manage user accounts.
+              </p>
+              <button
+                onClick={() => setActiveTab('terminal')}
+                className="mt-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
+              >
+                Back to Trading Terminal
+              </button>
+            </div>
           )}
         </main>
       </div>

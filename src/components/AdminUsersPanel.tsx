@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, Clock, Mail, RefreshCw, ShieldBan, Users } from 'lucide-react';
 import {
-  ADMIN_EMAIL,
+  ADMIN_EMAILS,
+  isAdminEmail,
   isPreApprovedEmail,
   listAllUsersForAdmin,
   updateUserApprovalStatus,
@@ -102,13 +103,13 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({ resendConfigur
           <div>
             <div className="font-semibold">
               {resendConfigured
-                ? `Email Signup Alerts Active → ${ADMIN_EMAIL}`
+                ? `Email Signup Alerts Active → ${ADMIN_EMAILS.join(', ')}`
                 : 'Automatic Email Alerts Not Configured Yet'}
             </div>
             <div className="mt-0.5 opacity-90">
               {resendConfigured
-                ? 'Every new pending signup automatically sends an email to you with a direct link back here to Approve or Block.'
-                : `To receive automatic emails at ${ADMIN_EMAIL} when someone signs up, add your free RESEND_API_KEY (from resend.com) in server Secrets / Render Environment. Until then, all new signups stay locked in Pending here until you approve them.`}
+                ? 'Every new pending signup automatically emails both admins with a direct link back here to Approve or Block.'
+                : `To receive automatic emails at ${ADMIN_EMAILS.join(' & ')} when someone signs up, add your free RESEND_API_KEY (from resend.com) in server Secrets / Render Environment. Until then, all new signups stay locked in Pending here until an admin approves them.`}
             </div>
           </div>
         </div>
@@ -164,8 +165,8 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({ resendConfigur
                 </tr>
               ) : (
                 users.map((u) => {
-                  const isSelfAdmin = u.email.toLowerCase() === ADMIN_EMAIL;
-                  const isPreVerified = isPreApprovedEmail(u.email) && u.status === 'pending';
+                  const isSelfAdmin = isAdminEmail(u.email);
+                  const isPreVerified = isPreApprovedEmail(u.email) && u.status === 'pending' && !isSelfAdmin;
                   return (
                     <tr key={u.uid} className="hover:bg-slate-800/30">
                       <td className="py-3 px-4 font-semibold text-slate-100 whitespace-nowrap">

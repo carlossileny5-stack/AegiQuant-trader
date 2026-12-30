@@ -9,6 +9,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import type { BrokerAdapter, ClosedTrade, RiskSettings, TradingMode } from '../types/trading';
@@ -27,7 +28,17 @@ function clamp(n: number, min: number, max: number, fallback: number): number {
 
 export const ADMIN_EMAIL = 'carlossileny5@gmail.com';
 
+export const ADMIN_EMAILS: readonly string[] = [
+  'carlossileny5@gmail.com',
+  'mingokhoza@gmail.com',
+];
+
 export const PRE_APPROVED_EMAILS: readonly string[] = ['mingokhoza@gmail.com'];
+
+export function isAdminEmail(email?: string | null): boolean {
+  const normalized = (email || '').trim().toLowerCase();
+  return ADMIN_EMAILS.includes(normalized);
+}
 
 export function isPreApprovedEmail(email?: string | null): boolean {
   const normalized = (email || '').trim().toLowerCase();
@@ -52,7 +63,7 @@ export async function ensureUserProfile(
   const path = `users/${uid}`;
   const ref = doc(db, 'users', uid);
   const safeEmail = (email || '').trim().toLowerCase().slice(0, 120);
-  const isBootstrappedAdmin = safeEmail === ADMIN_EMAIL;
+  const isBootstrappedAdmin = isAdminEmail(safeEmail);
   const isPreApproved = isPreApprovedEmail(safeEmail);
   const safeName = (displayName || safeEmail.split('@')[0] || 'Trader').trim().slice(0, 80) || 'Trader';
   let op: OperationType = OperationType.GET;
@@ -136,15 +147,8 @@ export async function updateUserApprovalStatus(
   const path = `users/${id}`;
   const ref = doc(db, 'users', id);
   try {
-    const snap = await getDoc(ref);
-    if (!snap.exists()) throw new Error('User record not found.');
-    const d = snap.data();
-    await setDoc(ref, {
-      ownerId: String(d.ownerId || id),
-      displayName: String(d.displayName || 'Trader').slice(0, 80),
-      email: String(d.email || '').slice(0, 120),
+    await updateDoc(ref, {
       status,
-      createdAt: d.createdAt,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

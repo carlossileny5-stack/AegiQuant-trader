@@ -3003,7 +3003,13 @@ app.post('/api/admin/notify-signup', async (req: Request, res: Response) => {
     return;
   }
 
-  const adminEmail = (process.env.ADMIN_NOTIFY_EMAIL?.trim() || 'carlossileny5@gmail.com').toLowerCase();
+  const adminEmails = (
+    process.env.ADMIN_NOTIFY_EMAIL?.trim() || 'carlossileny5@gmail.com,mingokhoza@gmail.com'
+  )
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+  const recipients = adminEmails.length > 0 ? adminEmails : ['carlossileny5@gmail.com', 'mingokhoza@gmail.com'];
   const fromEmail = process.env.NOTIFY_FROM_EMAIL?.trim() || 'AegisQuant Trader <onboarding@resend.dev>';
   const rawBaseUrl = (process.env.APP_URL?.trim() || '').replace(/\/+$/, '');
   const adminLink = /^https:\/\/[a-zA-Z0-9.-]+/.test(rawBaseUrl) ? `${rawBaseUrl}/?tab=admin` : '';
@@ -3042,7 +3048,7 @@ app.post('/api/admin/notify-signup', async (req: Request, res: Response) => {
       },
       body: JSON.stringify({
         from: fromEmail,
-        to: [adminEmail],
+        to: recipients,
         subject: `AegisQuant Signup Approval Needed: ${displayName} (${email})`,
         html,
       }),
@@ -3104,10 +3110,21 @@ async function startServer() {
     });
   }
 
+  app.use((err: unknown, req: Request, res: Response, _next: express.NextFunction) => {
+    const msg = err instanceof Error ? err.message : 'Unexpected server error.';
+    console.error(`[Server Error] ${req.method} ${req.path}:`, msg);
+    if (res.headersSent) return;
+    res.status(500).json({ error: msg });
+  });
+
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`AegisQuant Trader server listening on http://localhost:${PORT}`);
   });
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[Unhandled Rejection]:', reason);
+});
 
 startServer().catch((err) => {
   console.error('Failed to start server:', err);
