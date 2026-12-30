@@ -38,14 +38,20 @@ service cloud.firestore {
 
     // Bootstrapped admins (strictly requires verified Google email — nobody else can list/manage users)
     function isAdmin() {
-      return isVerified() && request.auth.token.email.lower() in [
-        'carlossileny5@gmail.com',
-        'mingokhoza@gmail.com'
-      ];
+      return isVerified()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          'carlossileny5@gmail.com',
+          'mingokhoza@gmail.com'
+        ];
     }
 
     function isPreApprovedEmail() {
-      return isVerified() && request.auth.token.email.lower() == 'mingokhoza@gmail.com';
+      return isVerified()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'mingokhoza@gmail.com';
     }
 
     function isApprovedUser(userId) {
@@ -190,9 +196,9 @@ service cloud.firestore {
       allow update: if isValidId(userId)
         && isVerified()
         && isValidUserProfile(incoming(), userId)
-        && incoming().ownerId == existing().ownerId
-        && incoming().createdAt == existing().createdAt
-        && incoming().email == existing().email
+        && (!('ownerId' in existing()) || incoming().ownerId == existing().ownerId)
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && (!('email' in existing()) || incoming().email == existing().email)
         && incoming().updatedAt == request.time
         && (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'displayName', 'updatedAt']))
