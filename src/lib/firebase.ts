@@ -22,7 +22,6 @@ const app = initializeApp(firebaseConfig);
 function createFirestoreInstance(): Firestore {
   const baseSettings = {
     experimentalAutoDetectLongPolling: true,
-    experimentalLongPollingOptions: { timeoutSeconds: 30 },
     ignoreUndefinedProperties: true,
   };
   try {
@@ -130,6 +129,24 @@ export function handleFirestoreError(
 export async function testConnection(): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return false;
+  }
+  const restUrl =
+    `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}` +
+    `/databases/${encodeURIComponent(firebaseConfig.firestoreDatabaseId)}/documents/test/connection` +
+    `?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? window.setTimeout(() => controller.abort(), 4000) : null;
+  try {
+    await fetch(restUrl, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller?.signal,
+    });
+  } catch {
+    console.warn('Firestore endpoint is currently unreachable from this network; continuing in local cached mode until reconnected.');
+    return false;
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
   }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));

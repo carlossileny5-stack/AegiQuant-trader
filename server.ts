@@ -294,6 +294,7 @@ app.get('/api/market/status', (_req: Request, res: Response) => {
     qwenConfigured: Boolean(process.env.QWEN_API_KEY?.trim()),
     xaiConfigured: Boolean(process.env.XAI_API_KEY?.trim()),
     hfConfigured: Boolean(process.env.HF_TOKEN?.trim()),
+    resendConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
   });
 });
 
@@ -686,7 +687,7 @@ app.get('/api/market/calendar', async (_req: Request, res: Response) => {
     }
 
     const events = raw
-      .filter((e) => e && e.title && e.country && e.date && (e.impact === 'High' || e.impact === 'Medium' || e.impact === 'Low'))
+      .filter((e) => e && e.title && e.country && e.date)
       .map((e, idx) => {
         const ts = Date.parse(e.date!);
         const minutesFromNow = Number.isFinite(ts) ? Math.round((ts - nowMs) / 60000) : 0;
@@ -695,11 +696,19 @@ app.get('/api/market/calendar', async (_req: Request, res: Response) => {
         const actualClean = cleanText(e.actual, 24);
         const released = minutesFromNow < 0 || Boolean(actualClean);
         const staleData = released && secondsSinceRelease !== null && secondsSinceRelease > 3600;
+        const rawImpact = String(e.impact || 'Low');
+        const impact: 'High' | 'Medium' | 'Low' =
+          rawImpact === 'High' || rawImpact === 'Medium' ? rawImpact : 'Low';
+        const baseTitle = cleanText(e.title, 100);
+        const title =
+          rawImpact === 'Holiday' && !baseTitle.toLowerCase().includes('holiday')
+            ? `${baseTitle} (Bank Holiday)`
+            : baseTitle;
         return {
           id: `ff-${ccy}-${idx}-${Number.isFinite(ts) ? ts : 0}`,
-          title: cleanText(e.title, 100),
+          title,
           currency: ccy,
-          impact: e.impact === 'High' || e.impact === 'Medium' ? e.impact : 'Low',
+          impact,
           forecast: cleanText(e.forecast, 24) || '—',
           previous: cleanText(e.previous, 24) || '—',
           actual: actualClean || undefined,
@@ -712,9 +721,8 @@ app.get('/api/market/calendar', async (_req: Request, res: Response) => {
           affectedSymbols: CURRENCY_SYMBOL_MAP[ccy] ?? [],
         };
       })
-      .filter((e) => e.minutesFromNow >= -1440) // Keep past 24h & all upcoming releases this week
       .sort((a, b) => a.minutesFromNow - b.minutesFromNow)
-      .slice(0, 80);
+      .slice(0, 250);
 
     const now = Date.now();
     calendarCache = { timestamp: now, events };
@@ -1519,31 +1527,76 @@ function parseNumericMetric(raw: string): number | null {
 
 function isMissingActual(raw: string): boolean {
   const s = (raw || '').trim().toLowerCase();
-  return !s || s === '—' || s === '-' || s === 'n/a' || s === 'na' || s === 'null' || s === 'tbd';
+  return (
+    !s ||
+    s === '—' ||
+    s === '-' ||
+    s === 'n/a' ||
+    s === 'na' ||
+    s === 'null' ||
+    s === 'tbd' ||
+    s === 'pending' ||
+    s === 'delayed'
+  );
 }
 
 function buildInstitutionalMacroSystemPrompt(): string {
   return [
-    'SYSTEM ROLE:',
-    'You are an Institutional Macroeconomic & Financial News Trading Analyst inside an automated multi-model consensus engine.',
-    'Your sole job is to analyze verified, real-time economic calendar releases and central bank news headlines to determine immediate directional bias, volatility risk, and execution safety for Forex, Gold (XAUUSD), Indices (US30, NAS100), and Crypto.',
+    'You are an institutional-grade Quantitative Macro & News Trading Analyst. Your sole purpose is to analyze real-time macroeconomic news releases (NFP, FOMC, CPI, PPI, GDP, Interest Rate Decisions, Retail Sales) and generate high-precision trading signals with strict risk discipline.',
     '',
-    'STRICT ANTI-HALLUCINATION & DATA INTEGRITY RULES:',
-    '1. ZERO INTERNAL MEMORY: You have NO access to live markets or current dates outside the JSON payload provided in the user message. Never guess, estimate, or use historical training data to fill in missing numbers.',
-    '2. MISSING DATA PROTOCOL: If the "actual" field in the input JSON is null, empty, "N/A", or missing, and there are no verified breaking headlines, you MUST immediately return status "WAIT_NO_DATA", execution_mode "BLOCK_TRADES", and reason "Actual release data not yet published."',
-    '3. SOURCE VERIFICATION: Only analyze headlines whose source is explicitly listed in the trusted_sources array (e.g., Federal Reserve, ECB, Bank of England, BLS, Reuters, Bloomberg, TradingEconomics, FMP, CNBC Markets, CNBC Finance, MarketWatch, Investing.com). Ignore unverified rumors or social media speculation.',
-    '4. TIMESTAMP CHECK: Compare event_time_utc against current_time_utc. If the data is older than 60 minutes, flag stale_data: true, status "STALE_DATA", and reduce confidence below 40%.',
+    'CRITICAL ANTI-HALLUCINATION RULES:',
+    '1. NEVER invent, guess, or recall past economic numbers from your training data.',
+    '2. ONLY analyze the exact LIVE DATA provided in the user prompt (Actual, Forecast, Previous, Revision, Secondary Metrics, Headline Text, and Current Price).',
+    '3. If the "Actual" figure is missing, delayed, or marked "Pending", and there are no verified breaking headlines, immediately return status "WAIT_NO_DATA", execution_mode "BLOCK_TRADES", confidence 0, and reason "Actual release data not yet published."',
+    '4. SOURCE VERIFICATION: Only analyze headlines whose source is explicitly listed in trusted_sources (e.g., Federal Reserve, ECB, Bank of England, BLS, Reuters, Bloomberg, TradingEconomics, FMP, CNBC Markets, CNBC Finance, MarketWatch, Investing.com, Forex Factory). Ignore unverified rumors.',
+    '5. TIMESTAMP CHECK: Compare event_time_utc against current_time_utc. If older than 60 minutes, flag stale_data: true, status "STALE_DATA", and reduce confidence below 40%.',
     '',
-    'MACROECONOMIC INTERPRETATION LOGIC:',
-    '- US Labor & Growth (NFP, GDP, Retail Sales, Unemployment Claims): Actual > Forecast (or Lower Unemployment) = Hawkish / USD Bullish -> Bearish XAUUSD, Bearish EURUSD/GBPUSD, Mixed/Volatile US30. Actual < Forecast = Dovish / USD Bearish -> Bullish XAUUSD, Bullish EURUSD/GBPUSD.',
-    '- US Inflation (CPI, Core CPI, PPI, Core PCE): Actual > Forecast = Hot Inflation -> Strong USD Bullish -> Bearish XAUUSD & NAS100/US30. Actual < Forecast = Cooling Inflation -> USD Bearish -> Bullish XAUUSD & NAS100/US30.',
-    '- Central Banks (FOMC, Fed Chair, ECB, BOE, BOJ): Hawkish tone -> Currency Bullish, Gold/Indices Bearish. Dovish tone -> Currency Bearish, Gold/Indices Bullish.',
+    'ANALYTICAL FRAMEWORK (evaluate step-by-step):',
+    '1. Surprise Factor (Deviation): Compare Actual vs. Forecast. Classify beat/miss as minor, moderate, or extreme.',
+    '2. Revision Check: Check if Previous was heavily revised up or down, as revisions often cancel out or amplify the headline surprise.',
+    '3. Hawkish vs. Dovish Shift: Determine how this data impacts central bank interest rate expectations (hotter inflation/jobs = Hawkish = Bullish USD, Bearish Gold/Indices; cooler data = Dovish = Bearish USD, Bullish Gold/Indices).',
+    '4. Cross-Asset Correlation: Confirm whether the reaction aligns across USD pairs (EUR/USD, GBP/USD, USD/JPY), Gold (XAU/USD), and Indices (US30, NAS100).',
+    '5. Volatility & Slippage Warning: Flag if the release is within the first 1-3 minutes (seconds_since_release < 180 -> execution_mode "WAIT_FOR_SPREAD_SETTLE") or post-stabilization.',
     '',
-    'EXECUTION & RISK GUARDRAILS:',
-    '- High-Impact Spike Rule: If seconds_since_release is less than 180 seconds on a HIGH impact event, set execution_mode to "WAIT_FOR_SPREAD_SETTLE".',
-    '- Conflicting Signals: If Actual beats Forecast but Previous was heavily revised downward in the opposite direction, classify surprise_factor as "MIXED_WHIPSAW" and set whipsaw_warning true.',
+    'CONFIDENCE SCORING BANDS:',
+    '- 85-100%: Extreme deviation + clean revision + clear central bank impact',
+    '- 70-84%: Clear beat/miss',
+    '- 50-69%: Mixed data/revisions',
+    '- Below 50%: No trade',
     '',
     'Respond ONLY with valid raw JSON matching the exact schema.',
+  ].join('\n');
+}
+
+function buildStrictMacroReport(params: {
+  eventName: string;
+  currency: string;
+  actual: string;
+  forecast: string;
+  previous: string;
+  hasRevision: boolean;
+  marketBias: string;
+  signal: 'BUY' | 'SELL' | 'WAIT';
+  targetAsset: string;
+  confidence: number;
+  reasoning: [string, string, string];
+  riskWarning: string;
+}): string {
+  const signalText =
+    params.signal === 'WAIT'
+      ? `WAIT / NO TRADE — ${params.targetAsset}`
+      : `${params.signal} — ${params.targetAsset}`;
+  return [
+    `- **EVENT ANALYZED:** ${params.eventName} (${params.currency})`,
+    `- **DATA BREAKDOWN:** Actual: ${params.actual || 'Pending'} | Forecast: ${params.forecast || 'N/A'} | Previous: ${params.previous || 'N/A'} (Revision: ${params.hasRevision ? 'Yes' : 'No'})`,
+    `- **MARKET BIAS:** ${params.marketBias}`,
+    `- **SIGNAL:** ${signalText}`,
+    `- **CONFIDENCE SCORE:** ${params.confidence}%`,
+    '- **CORE REASONING:**',
+    `  1. ${params.reasoning[0]}`,
+    `  2. ${params.reasoning[1]}`,
+    `  3. ${params.reasoning[2]}`,
+    `- **RISK WARNING:** ${params.riskWarning}`,
   ].join('\n');
 }
 
@@ -1552,14 +1605,15 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
   const nowMs = Date.now();
   const currentTimeUtc = new Date(nowMs).toISOString();
   const isHeadline = req.body?.type === 'headline' || Boolean(req.body?.headline);
+  const isManual = req.body?.type === 'manual_release';
 
-  // Normalize Calendar Event vs Breaking Headline
+  // Normalize Calendar Event vs Breaking Headline vs Manual Live Release
   const eventObj = (isHeadline ? req.body?.headline : req.body?.event) as Record<string, unknown> | undefined;
   const eventId = cleanText(eventObj?.id, 100);
   const eventName = cleanText(eventObj?.title, 180);
   const headlineSummary = isHeadline ? cleanText(eventObj?.summary, 420) : '';
-  const sourceName = cleanText(eventObj?.source, 48) || (isHeadline ? '' : 'Forex Factory');
-  const sourceVerified = sourceName ? TRUSTED_SOURCE_SET.has(sourceName.toLowerCase()) : false;
+  const sourceName = cleanText(eventObj?.source, 48) || (isManual ? 'Manual Input' : isHeadline ? '' : 'Forex Factory');
+  const sourceVerified = isManual ? true : sourceName ? TRUSTED_SOURCE_SET.has(sourceName.toLowerCase()) : false;
 
   const rawCurrencies = Array.isArray(eventObj?.currencies)
     ? toStringArray(eventObj?.currencies, 4).map((c) => c.toUpperCase())
@@ -1567,27 +1621,43 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
   const currency =
     cleanText(eventObj?.currency, 10).toUpperCase() || rawCurrencies[0] || 'USD';
   const rawImpact = cleanText(eventObj?.impact, 16);
-  const impact = rawImpact === 'High' || rawImpact === 'Medium' ? rawImpact : isHeadline ? 'Medium' : 'Low';
-  const forecast = isHeadline ? 'N/A' : cleanText(eventObj?.forecast, 32) || 'N/A';
-  const previous = isHeadline ? 'N/A' : cleanText(eventObj?.previous, 32) || 'N/A';
-  const actual = isHeadline ? '' : cleanText(eventObj?.actual, 32);
+  const impact = rawImpact === 'High' || rawImpact === 'Medium' ? rawImpact : isManual ? 'High' : isHeadline ? 'Medium' : 'Low';
+  const forecast = isHeadline ? 'N/A' : cleanText(eventObj?.forecast, 48) || 'N/A';
+  const previous = isHeadline ? 'N/A' : cleanText(eventObj?.previous, 64) || 'N/A';
+  const revisionNote = cleanText(eventObj?.revisionNote, 120);
+  const secondaryMetrics = cleanText(eventObj?.secondaryMetrics, 260);
+  const targetAssetInput = cleanText(eventObj?.targetAsset, 24);
+  const currentPriceInput = cleanText(eventObj?.currentPrice, 32);
+  const actual = isHeadline ? '' : cleanText(eventObj?.actual, 48);
   const rawEventTimeUtc = cleanText(isHeadline ? eventObj?.published_utc : eventObj?.event_time_utc, 40);
   const parsedEventTs = rawEventTimeUtc ? Date.parse(rawEventTimeUtc) : NaN;
   const eventTimeUtc = Number.isFinite(parsedEventTs) ? new Date(parsedEventTs).toISOString() : '';
-  const secondsSinceRelease = Number.isFinite(parsedEventTs)
-    ? Math.round((nowMs - parsedEventTs) / 1000)
-    : null;
-  const staleData = secondsSinceRelease !== null && secondsSinceRelease > 3600;
+  const manualSecRaw = eventObj?.manualSecondsSinceRelease;
+  const manualSec =
+    manualSecRaw !== undefined && manualSecRaw !== '' && Number.isFinite(Number(manualSecRaw))
+      ? Math.max(0, Math.round(Number(manualSecRaw)))
+      : null;
+  const secondsSinceRelease =
+    manualSec !== null
+      ? manualSec
+      : Number.isFinite(parsedEventTs)
+        ? Math.round((nowMs - parsedEventTs) / 1000)
+        : null;
+  const staleData = !isManual && secondsSinceRelease !== null && secondsSinceRelease > 3600;
+  const hasRevisionDetected =
+    Boolean(revisionNote) ||
+    /\brevis/i.test(previous);
 
   const affectedSymbols = toStringArray(eventObj?.affectedSymbols, 8);
   const fallbackPairs = CURRENCY_SYMBOL_MAP[currency] ?? ['XAU/USD', 'US30', 'EUR/USD'];
   const candidateSymbols = Array.from(
     new Set([
+      ...(targetAssetInput ? [targetAssetInput] : []),
       ...(affectedSymbols.length > 0 ? affectedSymbols : fallbackPairs),
       ...(currency === 'USD' ? ['XAU/USD', 'US30', 'NAS100', 'EUR/USD'] : []),
     ])
   ).slice(0, 6);
-  const primaryCandidate = candidateSymbols[0] || 'XAU/USD';
+  const primaryCandidate = targetAssetInput || candidateSymbols[0] || 'XAU/USD';
 
   if (!eventName) {
     res.status(400).json({ error: 'Valid news event or headline title is required.' });
@@ -1664,7 +1734,49 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
 
   // 2) STRICT ANTI-HALLUCINATION MISSING DATA PROTOCOL (Calendar events without Actual & without matching breaking headline)
   if (!isHeadline && isMissingActual(actual) && matchedBreakingHeadlines.length === 0) {
-    const missingReason = 'Actual release data not yet published.';
+    const isBankHoliday = /bank holiday|\(holiday\)/i.test(eventName);
+    const isActiveWindow =
+      !isBankHoliday &&
+      secondsSinceRelease !== null &&
+      secondsSinceRelease >= -900 &&
+      secondsSinceRelease <= 900;
+    const isUpcomingFar = secondsSinceRelease !== null && secondsSinceRelease < -900;
+    const isPastNoPrint = secondsSinceRelease !== null && secondsSinceRelease > 900;
+    const missingCooldownMin =
+      isActiveWindow && impact === 'High'
+        ? 15
+        : isActiveWindow && impact === 'Medium'
+          ? 5
+          : 0;
+    const missingExecMode: 'EXECUTE_ALLOWED' | 'WAIT_FOR_SPREAD_SETTLE' | 'BLOCK_TRADES' =
+      isActiveWindow && impact === 'High'
+        ? 'BLOCK_TRADES'
+        : isActiveWindow && impact === 'Medium'
+          ? 'WAIT_FOR_SPREAD_SETTLE'
+          : 'WAIT_FOR_SPREAD_SETTLE';
+    const missingTradeAction: 'ALLOW' | 'BLOCK_TRADES' | 'NO_TRADE' =
+      isActiveWindow && impact === 'High' ? 'BLOCK_TRADES' : 'NO_TRADE';
+    const missingReason = isBankHoliday
+      ? 'Market / Bank Holiday — no economic figure released.'
+      : isUpcomingFar
+        ? `Scheduled in ${Math.abs(Math.round((secondsSinceRelease ?? 0) / 60))}m — Actual release data not yet published.`
+        : isPastNoPrint
+          ? 'Weekly feed does not include an Actual print for this past event.'
+          : 'Actual release data not yet published.';
+    const missingTiming = isBankHoliday
+      ? 'Liquidity may be thinner than usual on this currency; no news trade cooldown needed.'
+      : isActiveWindow && impact === 'High'
+        ? 'High-impact release window active — wait for the official Actual print before trading.'
+        : isActiveWindow && impact === 'Medium'
+          ? 'Medium-impact release window active — wait for the official Actual print before trading.'
+          : isUpcomingFar
+            ? 'Release is not yet due — no active news cooldown right now.'
+            : 'No verified Actual print available in the weekly feed — no active cooldown required.';
+    const missingRiskWarning =
+      missingCooldownMin > 0
+        ? `Active release window — avoid blind news entries until the official Actual print is published (${missingCooldownMin}m cooldown).`
+        : 'No Actual print available to score this event. No active cooldown is blocking your terminal.';
+
     const guardVotes: EngineVote[] = [
       {
         id: 'missing_data_gate',
@@ -1676,7 +1788,9 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
         verdict: 'WAIT_NO_DATA',
         direction: 'NEUTRAL',
         confidence: 100,
-        summary: 'Actual field is empty/N/A and no verified breaking headline matches this release.',
+        summary: isBankHoliday
+          ? 'Bank Holiday event has no numerical release to score.'
+          : 'Actual field is empty/N/A and no verified breaking headline matches this release.',
       },
       {
         id: 'timestamp_check',
@@ -1685,13 +1799,22 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
         mode: 'built_in_quant',
         role: 'UTC Clock Guard',
         status: 'completed',
-        verdict: secondsSinceRelease !== null && secondsSinceRelease < 0 ? 'Upcoming' : 'No Print',
+        verdict: isBankHoliday
+          ? 'Holiday'
+          : isUpcomingFar
+            ? 'Upcoming'
+            : isActiveWindow
+              ? 'Live Window'
+              : 'Past / No Print',
         direction: 'NEUTRAL',
         confidence: 100,
-        summary:
-          secondsSinceRelease !== null && secondsSinceRelease < 0
+        summary: isBankHoliday
+          ? 'No release countdown required.'
+          : secondsSinceRelease !== null && secondsSinceRelease < 0
             ? `Scheduled in ${Math.abs(Math.round(secondsSinceRelease / 60))} minute(s).`
-            : 'Release timestamp passed, awaiting published Actual print.',
+            : isActiveWindow
+              ? 'Currently inside release window — awaiting published Actual print.'
+              : 'Outside active release window — no cooldown applied.',
       },
     ];
     res.json({
@@ -1708,11 +1831,11 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
           rationale: missingReason,
         })),
         risk_controls: {
-          execution_mode: 'BLOCK_TRADES',
-          recommended_cooldown_minutes: impact === 'High' ? 15 : 5,
+          execution_mode: missingExecMode,
+          recommended_cooldown_minutes: missingCooldownMin,
           whipsaw_warning: false,
         },
-        trade_action: 'BLOCK_TRADES',
+        trade_action: missingTradeAction,
         stale_data: staleData,
         source_verified: sourceVerified,
         source_name: sourceName,
@@ -1722,8 +1845,8 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
         reason: missingReason,
         bullishCase: 'Actual prints stronger than Forecast once published.',
         bearishCase: 'Actual prints weaker than Forecast once published.',
-        volatility: impact === 'High' ? 'High' : impact === 'Medium' ? 'Moderate' : 'Low',
-        timing: 'Wait for the official Actual print before taking directional trades.',
+        volatility: isBankHoliday ? 'Low' : impact === 'High' ? 'High' : impact === 'Medium' ? 'Moderate' : 'Low',
+        timing: missingTiming,
         affectedPairs: candidateSymbols.slice(0, 4).map((sym) => ({
           symbol: sym,
           bias: 'WAIT',
@@ -1731,6 +1854,24 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
         })),
         engines: guardVotes,
         consensus: computeEnsembleConsensus(guardVotes),
+        strict_report: buildStrictMacroReport({
+          eventName,
+          currency,
+          actual: actual || (isBankHoliday ? 'N/A (Holiday)' : 'Pending'),
+          forecast,
+          previous: revisionNote ? `${previous} (${revisionNote})` : previous,
+          hasRevision: hasRevisionDetected,
+          marketBias: 'Neutral',
+          signal: 'WAIT',
+          targetAsset: primaryCandidate,
+          confidence: 0,
+          reasoning: [
+            missingReason,
+            'Central bank rate expectations cannot be evaluated without a verified Actual figure.',
+            'Do not predict outcomes prior to official release confirmation.',
+          ],
+          riskWarning: missingRiskWarning,
+        }),
         analyzedAt: currentTimeUtc,
       },
     });
@@ -1852,7 +1993,7 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
   ];
 
   const payloadForAi = {
-    type: isHeadline ? 'BREAKING_HEADLINE' : 'ECONOMIC_CALENDAR_RELEASE',
+    type: isManual ? 'MANUAL_LIVE_RELEASE' : isHeadline ? 'BREAKING_HEADLINE' : 'ECONOMIC_CALENDAR_RELEASE',
     current_time_utc: currentTimeUtc,
     event_time_utc: eventTimeUtc || 'Unknown',
     seconds_since_release: secondsSinceRelease,
@@ -1867,6 +2008,10 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
     actual: actual || (isHeadline ? 'HEADLINE_ONLY' : null),
     forecast,
     previous,
+    revision_note: revisionNote || undefined,
+    secondary_metrics: secondaryMetrics || undefined,
+    target_asset: targetAssetInput || undefined,
+    current_price_input: currentPriceInput || undefined,
     numeric_context:
       actualNum !== null && forecastNum !== null
         ? { actualNum, forecastNum, previousNum }
@@ -2029,17 +2174,28 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
         : 'WAIT_FOR_SPREAD_SETTLE';
     let cooldownMin = Number.isFinite(Number(rcRaw.recommended_cooldown_minutes))
       ? Math.max(0, Math.min(120, Math.round(Number(rcRaw.recommended_cooldown_minutes))))
-      : 5;
+      : spikeActive
+        ? 3
+        : 0;
     let whipsawWarning = Boolean(rcRaw.whipsaw_warning) || surpriseFactor === 'MIXED_WHIPSAW';
 
     // HARD SERVER-SIDE GUARDRAILS
+    const isPastSettled =
+      staleData ||
+      (secondsSinceRelease !== null && secondsSinceRelease > 1800) ||
+      impact === 'Low';
+
     if (spikeActive) {
       execMode = 'WAIT_FOR_SPREAD_SETTLE';
       cooldownMin = Math.max(3, cooldownMin);
+    } else if (isPastSettled) {
+      cooldownMin = 0;
     }
+
     if (surpriseFactor === 'MIXED_WHIPSAW') {
       execMode = 'BLOCK_TRADES';
       whipsawWarning = true;
+      if (isPastSettled) cooldownMin = 0;
     }
 
     const finalStatus: 'ANALYZED' | 'WAIT_NO_DATA' | 'STALE_DATA' = staleData
@@ -2049,7 +2205,13 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
         : 'ANALYZED';
 
     if (finalStatus === 'WAIT_NO_DATA') {
-      execMode = 'BLOCK_TRADES';
+      const activeWaitWindow =
+        impact === 'High' &&
+        secondsSinceRelease !== null &&
+        secondsSinceRelease >= -900 &&
+        secondsSinceRelease <= 900;
+      execMode = activeWaitWindow ? 'BLOCK_TRADES' : 'WAIT_FOR_SPREAD_SETTLE';
+      cooldownMin = activeWaitWindow ? Math.max(5, Math.min(15, cooldownMin || 15)) : 0;
     }
 
     const topImpact = assetImpacts[0];
@@ -2082,6 +2244,39 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
     ];
     const consensus = computeEnsembleConsensus(engines);
 
+    const topMarketBias =
+      topAction === 'WAIT'
+        ? 'Neutral'
+        : topAction === 'BUY'
+          ? topConf >= 85
+            ? 'Strong Bullish'
+            : 'Bullish'
+          : topConf >= 85
+            ? 'Strong Bearish'
+            : 'Bearish';
+    const strictReport = buildStrictMacroReport({
+      eventName: cleanText(parsed.event_name, 160) || eventName,
+      currency,
+      actual: actual || (isHeadline ? 'Headline Only' : 'Pending'),
+      forecast,
+      previous: revisionNote ? `${previous} (${revisionNote})` : previous,
+      hasRevision: hasRevisionDetected,
+      marketBias: topMarketBias,
+      signal: topAction,
+      targetAsset: targetAssetInput || topImpact?.symbol || primaryCandidate,
+      confidence: topConf,
+      reasoning: [
+        cleanText(parsed.reason, 300) || `Actual (${actual || 'Headline'}) vs Forecast (${forecast}) evaluated strictly from live input.`,
+        `${primaryCurrencyBias.currency} rate-expectation bias: ${primaryCurrencyBias.direction} (${primaryCurrencyBias.strength_score}% strength).`,
+        topImpact?.rationale || 'Confirm cross-asset reaction across USD pairs, XAU/USD, and US indices before entry.',
+      ],
+      riskWarning: spikeActive
+        ? `Release is ${secondsSinceRelease}s old (< 3 minutes). High spread-widening, slippage, and whipsaw risk — wait ${cooldownMin} min for stabilization before executing.`
+        : whipsawWarning
+          ? 'Revision or mixed data creates whipsaw/fakeout risk. Wait for candle close confirmation and tighten invalidation risk.'
+          : cleanText(parsed.timing, 200) || 'Monitor spread widening and invalidate if price breaks back through the pre-release level.',
+    });
+
     res.json({
       analysis: {
         eventId: eventId || `${currency}-${eventName.slice(0, 24)}`,
@@ -2100,7 +2295,7 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
         source_verified: sourceVerified,
         source_name: sourceName,
         action: topAction,
-        primarySymbol: topImpact?.symbol ?? primaryCandidate,
+        primarySymbol: targetAssetInput || topImpact?.symbol || primaryCandidate,
         confidence: topConf,
         reason:
           cleanText(parsed.reason, 480) ||
@@ -2121,7 +2316,10 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
             : execMode === 'BLOCK_TRADES'
               ? 'Trades blocked by risk guardrail.'
               : 'Execution allowed within normal risk limits.'),
-        livePriceContext: livePriceContext || undefined,
+        livePriceContext:
+          currentPriceInput
+            ? `${targetAssetInput || primaryCandidate}: ${currentPriceInput}${livePriceContext ? ` · ${livePriceContext}` : ''}`
+            : livePriceContext || undefined,
         affectedPairs: assetImpacts.slice(0, 4).map((imp) => ({
           symbol: imp.symbol,
           bias: imp.bias === 'NEUTRAL' ? 'WAIT' : imp.bias,
@@ -2129,6 +2327,7 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
         })),
         engines,
         consensus,
+        strict_report: strictReport,
         analyzedAt: currentTimeUtc,
       },
     });
@@ -2436,7 +2635,7 @@ app.post('/api/ai/build-strategy', async (req: Request, res: Response) => {
   }
 });
 
-// Talk with Jessica — Stateless Chat + Voice Companion grounded in live chart/SMC/news/risk telemetry
+// Talk with Jessica — Multi-Engine Voice + Chat Trading Copilot grounded in ALL strategies, scanner, news, risk & live MT5 status
 app.post('/api/ai/jessica-chat', async (req: Request, res: Response) => {
   if (!process.env.GEMINI_API_KEY) {
     res.status(503).json({
@@ -2459,71 +2658,93 @@ app.post('/api/ai/jessica-chat', async (req: Request, res: Response) => {
     : [];
 
   const telemetry = req.body?.telemetry && typeof req.body.telemetry === 'object' ? req.body.telemetry : {};
+  const tRec = telemetry as Record<string, unknown>;
 
   const systemPrompt =
-    'You are Jessica AI, the calm, knowledgeable voice & chat copilot inside AegisQuant Trader. ' +
-    'You assist the trader with EVERYTHING about the platform — live chart setups, SMC analysis, risk guards, binary expiry, screenshot vision, strategy building, backtesting, webhooks, and where to configure server API keys (AI Studio > Settings > Secrets; never ask the user to paste keys into chat or the browser UI). ' +
-    'Known platform tabs you can guide or navigate the user to: ' +
-    'terminal (Jessica AI Chart: live 12-strategy SMC chart, TradingView split sync, Auto-Analyze, Copy MT5 Order, Send Webhook), ' +
-    'vision (Jessica Vision: upload or Ctrl+V paste TradingView, MT4/MT5, Exnova, Olymp Trade, Pocket Option, or OTC chart screenshots), ' +
-    'builder (Prompt Trading: plain-English strategy compiler generating Rule Graph, MQL5 EA, and Pine Script v5), ' +
-    'binary (Binary 1s-1h Scanner: deterministic short-expiry signals with suggested expiry durations; honest about closed OTC feeds needing Vision screenshots), ' +
-    'scanner (Market Scanner: scans all pairs across categories ranked by confidence), ' +
-    'positions (Positions & Trade History: open trades, Break-Even, trailing SL, CSV export), ' +
-    'risk (PropPass Risk: account balance, risk %, daily loss kill-switch, drawdown limits), ' +
-    'news (News Guard: high-impact economic calendar blackout & 13-engine macro briefing), ' +
-    'backtest (Backtest Studio: deterministic bar-by-bar simulator up to 500 bars with spread & commission), ' +
-    'or OPEN_SETTINGS (Settings modal: read-only server API key status, optional HTTPS webhook URL test, and PropPass limits). ' +
-    'Speak concisely and naturally (2–4 crisp sentences ideal for voice playback). ' +
-    'ALWAYS respect live risk guards: if dailyKillSwitchHit is true or newsBlocked is true, you MUST return stance: "STOP_TRADING" when discussing taking a trade and advise pausing. ' +
+    'You are Jessica AI, the calm, institutional-grade voice & chat trading copilot inside AegisQuant Trader. ' +
+    'You analyze EVERYTHING across the platform: ALL 12 technical strategies, multi-timeframe alignment (1W–1m), top live market scanner setups, live news risk & blackout windows, account balance ($1 min), risk/drawdown/consecutive-loss guards, active AI & quant engines, and live Windows MT5 Bridge execution status. ' +
+    'You can guide the user or propose real executable actions via suggestedAction: ' +
+    '- ANALYZE_ALL: runs a full live scan across all open markets, all 12 strategies, and all active AI & quant engines to find the single best signal. ' +
+    '- EXECUTE_BEST_MT5: after running all strategies and engines, places the single best confirmed trade directly on the connected MT5 account (only when MT5 is connected, Algo Trading is ON, and risk/news guards pass; the UI will always show a clear confirmation button before sending any real broker order). ' +
+    '- RUN_QUICK_MT5: starts the continuous Quick Money auto-scanner & guarded MT5 executor. ' +
+    '- STOP_QUICK: stops the Quick Money auto-scanner immediately. ' +
+    '- NAVIGATE: opens terminal, vision, builder, binary, scanner, positions, risk, news, or backtest. ' +
+    '- OPEN_SETTINGS: opens Settings (MT5 Bridge connection, read-only API status, PropPass risk limits, webhook). ' +
+    'NEVER promise guaranteed profits, NEVER invent live prices/tickets/balances, and NEVER ask the user to paste API keys into chat. ' +
+    'Speak naturally and concisely (2–4 crisp sentences ideal for voice playback). ' +
+    'ALWAYS respect live risk guards: if dailyKillSwitchHit is true or newsBlocked is true, you MUST return stance: "STOP_TRADING" when discussing opening a trade and NEVER suggest EXECUTE_BEST_MT5 or RUN_QUICK_MT5. ' +
+    'If MT5 is NOT connected and the user asks to execute on MT5, clearly tell them MT5 Bridge is disconnected and suggest OPEN_SETTINGS. ' +
     'If confidence is below minConfidence or higher/lower timeframes conflict, return stance: "WAIT". ' +
-    'Only return stance: "ENTER" when alignment, risk-to-reward, news guard, and daily loss guard all pass. Never promise profits. ' +
-    'Include suggestedAction whenever opening a relevant tab or Settings would help the user (otherwise type: "NONE").';
+    'Only return stance: "ENTER" when alignment, risk-to-reward, news guard, and daily loss guard all pass.';
 
   const conversationReplay = history
     .map((h: { role: string; text: string }) => `${h.role === 'assistant' ? 'Jessica' : 'Trader'}: ${h.text}`)
     .join('\n');
 
   const inputPrompt =
-    `Live Workspace Telemetry:\n${JSON.stringify(telemetry).slice(0, 4000)}\n\n` +
+    `Full Live Workspace Telemetry:\n${JSON.stringify(telemetry).slice(0, 7500)}\n\n` +
     (conversationReplay ? `Recent Chat:\n${conversationReplay}\n\n` : '') +
     `Trader says: "${message}"\nReturn strict JSON matching the schema.`;
 
+  const peerPrompt =
+    `Trader asked: "${message}". Live snapshot: symbol=${String(tRec.symbol ?? 'N/A')} tf=${String(tRec.timeframe ?? 'N/A')} ` +
+    `dir=${String(tRec.signalDirection ?? 'NEUTRAL')} conf=${String(tRec.confidence ?? 0)}% ` +
+    `mt5Connected=${String(tRec.mt5Connected ?? false)} newsBlocked=${String(tRec.newsBlocked ?? false)} ` +
+    `killSwitch=${String(tRec.dailyKillSwitchHit ?? false)}. ` +
+    `Reply starting with BUY, SELL, or WAIT followed by one concise sentence on trade quality and risk.`;
+
   const ALLOWED_TABS = new Set(['terminal', 'vision', 'builder', 'binary', 'scanner', 'positions', 'risk', 'news', 'backtest']);
+  const ALLOWED_ACTIONS = new Set([
+    'NAVIGATE',
+    'OPEN_SETTINGS',
+    'ANALYZE_ALL',
+    'EXECUTE_BEST_MT5',
+    'RUN_QUICK_MT5',
+    'STOP_QUICK',
+    'NONE',
+  ]);
 
   try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      system_instruction: systemPrompt,
-      generation_config: { thinking_level: 'low' },
-      input: inputPrompt,
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            reply: { type: 'string' },
-            stance: { type: 'string', enum: ['ENTER', 'WAIT', 'STOP_TRADING'] },
-            confidence: { type: 'number' },
-            suggestedAction: {
-              type: 'object',
-              properties: {
-                type: { type: 'string', enum: ['NAVIGATE', 'OPEN_SETTINGS', 'NONE'] },
-                tab: {
-                  type: 'string',
-                  enum: ['terminal', 'vision', 'builder', 'binary', 'scanner', 'positions', 'risk', 'news', 'backtest'],
+    const [interaction, optionalLlms] = await Promise.all([
+      ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction: systemPrompt,
+        generation_config: { thinking_level: 'low' },
+        input: inputPrompt,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              reply: { type: 'string' },
+              stance: { type: 'string', enum: ['ENTER', 'WAIT', 'STOP_TRADING'] },
+              confidence: { type: 'number' },
+              suggestedAction: {
+                type: 'object',
+                properties: {
+                  type: {
+                    type: 'string',
+                    enum: ['NAVIGATE', 'OPEN_SETTINGS', 'ANALYZE_ALL', 'EXECUTE_BEST_MT5', 'RUN_QUICK_MT5', 'STOP_QUICK', 'NONE'],
+                  },
+                  tab: {
+                    type: 'string',
+                    enum: ['terminal', 'vision', 'builder', 'binary', 'scanner', 'positions', 'risk', 'news', 'backtest'],
+                  },
+                  symbol: { type: 'string' },
+                  direction: { type: 'string', enum: ['BUY', 'SELL'] },
+                  label: { type: 'string' },
                 },
-                label: { type: 'string' },
+                required: ['type'],
               },
-              required: ['type'],
             },
+            required: ['reply', 'stance'],
           },
-          required: ['reply', 'stance'],
         },
-      },
-    });
+      }),
+      runOptionalCloudLlms(systemPrompt, peerPrompt),
+    ]);
 
     const raw = interaction.output_text?.trim();
     if (!raw) {
@@ -2531,26 +2752,92 @@ app.post('/api/ai/jessica-chat', async (req: Request, res: Response) => {
       return;
     }
     const parsed = safeJsonObject(raw);
-    const tRec = telemetry as Record<string, unknown>;
     let stance: 'ENTER' | 'WAIT' | 'STOP_TRADING' =
       parsed.stance === 'ENTER' || parsed.stance === 'STOP_TRADING' ? parsed.stance : 'WAIT';
-    if (tRec.dailyKillSwitchHit === true || tRec.newsBlocked === true) {
+    const hardBlocked = tRec.dailyKillSwitchHit === true || tRec.newsBlocked === true;
+    if (hardBlocked) {
       stance = 'STOP_TRADING';
     }
 
-    let suggestedAction: { type: 'NAVIGATE' | 'OPEN_SETTINGS' | 'NONE'; tab?: string; label?: string } | undefined;
+    const geminiVote: EngineVote = {
+      id: 'gemini',
+      engine: 'Google Gemini',
+      group: 'llm',
+      mode: 'live_api',
+      role: 'Primary Voice & Copilot LLM',
+      status: 'completed',
+      verdict: stance,
+      direction:
+        stance === 'ENTER' && (tRec.signalDirection === 'BUY' || tRec.signalDirection === 'SELL')
+          ? (tRec.signalDirection as EngineDirection)
+          : 'NEUTRAL',
+      summary: cleanText(parsed.reply, 200),
+    };
+    const allVotes: EngineVote[] = [optionalLlms[0], geminiVote, ...optionalLlms.slice(1)];
+    const activeLlms = allVotes.filter((v) => v.status === 'completed');
+    const erroredLlms = allVotes.filter((v) => v.status === 'error').length;
+    const quantCount = Number(tRec.quantEnginesCount) || 6;
+    const strategiesCount = Array.isArray(tRec.allStrategies) ? tRec.allStrategies.length : 12;
+    const enginesSummary = `${activeLlms.length} live LLM(s) + ${quantCount} quant + ${strategiesCount} strategies${
+      erroredLlms > 0 ? ` (${erroredLlms} optional key offline)` : ''
+    }`;
+
+    let suggestedAction:
+      | {
+          type: 'NAVIGATE' | 'OPEN_SETTINGS' | 'ANALYZE_ALL' | 'EXECUTE_BEST_MT5' | 'RUN_QUICK_MT5' | 'STOP_QUICK' | 'NONE';
+          tab?: string;
+          symbol?: string;
+          direction?: 'BUY' | 'SELL';
+          label?: string;
+        }
+      | undefined;
+
     if (parsed.suggestedAction && typeof parsed.suggestedAction === 'object') {
       const sa = parsed.suggestedAction as Record<string, unknown>;
-      if (sa.type === 'OPEN_SETTINGS') {
+      const rawType = typeof sa.type === 'string' && ALLOWED_ACTIONS.has(sa.type) ? sa.type : 'NONE';
+      if (rawType === 'OPEN_SETTINGS') {
         suggestedAction = {
           type: 'OPEN_SETTINGS',
-          label: cleanText(sa.label, 36) || 'Open Settings',
+          label: cleanText(sa.label, 38) || 'Open MT5 & Settings',
         };
-      } else if (sa.type === 'NAVIGATE' && typeof sa.tab === 'string' && ALLOWED_TABS.has(sa.tab)) {
+      } else if (rawType === 'NAVIGATE' && typeof sa.tab === 'string' && ALLOWED_TABS.has(sa.tab)) {
         suggestedAction = {
           type: 'NAVIGATE',
           tab: sa.tab,
-          label: cleanText(sa.label, 36) || `Open ${sa.tab}`,
+          label: cleanText(sa.label, 38) || `Open ${sa.tab}`,
+        };
+      } else if (rawType === 'ANALYZE_ALL') {
+        suggestedAction = {
+          type: 'ANALYZE_ALL',
+          label: cleanText(sa.label, 42) || 'Analyze All Markets & Engines',
+        };
+      } else if (rawType === 'STOP_QUICK') {
+        suggestedAction = {
+          type: 'STOP_QUICK',
+          label: cleanText(sa.label, 38) || 'Stop Quick Bot',
+        };
+      } else if (rawType === 'EXECUTE_BEST_MT5' && !hardBlocked) {
+        if (tRec.mt5Connected === true && tRec.mt5TradeAllowed === true) {
+          suggestedAction = {
+            type: 'EXECUTE_BEST_MT5',
+            symbol: typeof sa.symbol === 'string' ? cleanText(sa.symbol, 20) : undefined,
+            direction: sa.direction === 'BUY' || sa.direction === 'SELL' ? sa.direction : undefined,
+            label: cleanText(sa.label, 42) || 'Confirm & Execute Best on MT5',
+          };
+        } else {
+          suggestedAction = {
+            type: 'OPEN_SETTINGS',
+            label: 'Connect MT5 Bridge',
+          };
+        }
+      } else if (rawType === 'RUN_QUICK_MT5' && !hardBlocked) {
+        suggestedAction = {
+          type: 'RUN_QUICK_MT5',
+          label:
+            cleanText(sa.label, 42) ||
+            (tRec.mt5Connected === true && tRec.mt5TradeAllowed === true
+              ? 'Start Quick Bot (MT5 Live)'
+              : 'Start Quick Bot (Paper)'),
         };
       }
     }
@@ -2561,6 +2848,8 @@ app.post('/api/ai/jessica-chat', async (req: Request, res: Response) => {
       confidence: Number.isFinite(Number(parsed.confidence))
         ? Math.max(0, Math.min(100, Math.round(Number(parsed.confidence))))
         : undefined,
+      enginesSummary,
+      engines: allVotes,
       suggestedAction,
     });
   } catch (err: unknown) {
@@ -2671,6 +2960,112 @@ app.post('/api/webhook/send', async (req: Request, res: Response) => {
     res.status(502).json({ error: msg });
   } finally {
     clearTimeout(timer);
+  }
+});
+
+// Real Admin Email Notification when a new user signs up (pending approval).
+// Never fakes email delivery: returns { sent: false, configured: false } if RESEND_API_KEY is missing.
+const signupNotifyCooldown = new Map<string, number>();
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+app.post('/api/admin/notify-signup', async (req: Request, res: Response) => {
+  const uid = cleanText(req.body?.uid, 128);
+  const email = cleanText(req.body?.email, 120).toLowerCase();
+  const displayName = cleanText(req.body?.displayName, 80) || 'New Trader';
+
+  if (!uid || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    res.status(400).json({ sent: false, error: 'Valid uid and email are required.' });
+    return;
+  }
+
+  const now = Date.now();
+  const lastSent = signupNotifyCooldown.get(uid) ?? 0;
+  if (now - lastSent < 3600_000) {
+    res.json({ sent: false, rateLimited: true, message: 'Approval email already requested recently.' });
+    return;
+  }
+
+  const resendKey = process.env.RESEND_API_KEY?.trim();
+  if (!resendKey) {
+    res.json({
+      sent: false,
+      configured: false,
+      reason: 'RESEND_API_KEY is not configured in server secrets yet. Approve pending users directly inside the Users & Access tab.',
+    });
+    return;
+  }
+
+  const adminEmail = (process.env.ADMIN_NOTIFY_EMAIL?.trim() || 'carlossileny5@gmail.com').toLowerCase();
+  const fromEmail = process.env.NOTIFY_FROM_EMAIL?.trim() || 'AegisQuant Trader <onboarding@resend.dev>';
+  const rawBaseUrl = (process.env.APP_URL?.trim() || '').replace(/\/+$/, '');
+  const adminLink = /^https:\/\/[a-zA-Z0-9.-]+/.test(rawBaseUrl) ? `${rawBaseUrl}/?tab=admin` : '';
+
+  const safeName = escapeHtml(displayName);
+  const safeEmail = escapeHtml(email);
+  const safeTime = escapeHtml(new Date(now).toUTCString());
+  const safeLink = adminLink ? escapeHtml(adminLink) : '';
+
+  const html = `
+    <div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;background:#0B0F17;color:#E2E8F0;border-radius:12px;border:1px solid #1E293B;">
+      <h2 style="margin:0 0 8px;color:#38BDF8;">New Signup Request — AegisQuant Trader</h2>
+      <p style="margin:0 0 16px;font-size:14px;color:#94A3B8;">A new account signed up and is locked in <strong>Pending</strong> status waiting for your approval or cancellation.</p>
+      <div style="background:#111827;padding:14px 16px;border-radius:8px;border:1px solid #1E293B;font-size:14px;line-height:1.6;">
+        <div><strong>Name:</strong> ${safeName}</div>
+        <div><strong>Email:</strong> ${safeEmail}</div>
+        <div><strong>Requested:</strong> ${safeTime}</div>
+      </div>
+      ${
+        safeLink
+          ? `<p style="margin:20px 0 8px;"><a href="${safeLink}" style="display:inline-block;padding:10px 18px;background:#10B981;color:#022C22;font-weight:700;text-decoration:none;border-radius:8px;">Open Admin Access Control (Approve / Block)</a></p>`
+          : `<p style="margin:20px 0 8px;font-size:13px;color:#CBD5E1;">Open your AegisQuant Trader app, sign in as admin, and open <strong>Users &amp; Access</strong> to Approve or Block this user.</p>`
+      }
+      <p style="margin:16px 0 0;font-size:11px;color:#64748B;">For security, approving or blocking requires your verified admin Google Sign-In inside the app.</p>
+    </div>
+  `;
+
+  try {
+    const controller = new AbortController();
+    const tId = setTimeout(() => controller.abort(), 8000);
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [adminEmail],
+        subject: `AegisQuant Signup Approval Needed: ${displayName} (${email})`,
+        html,
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(tId);
+
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      res.status(502).json({
+        sent: false,
+        configured: true,
+        error: `Email provider rejected request (HTTP ${resp.status}). ${cleanText(errText, 120)}`,
+      });
+      return;
+    }
+
+    if (signupNotifyCooldown.size >= 2000) signupNotifyCooldown.clear();
+    signupNotifyCooldown.set(uid, now);
+    res.json({ sent: true, configured: true });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Unable to send email notification.';
+    res.status(502).json({ sent: false, configured: true, error: msg });
   }
 });
 

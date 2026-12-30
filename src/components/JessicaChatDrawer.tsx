@@ -1,23 +1,33 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Cpu,
   Loader2,
   MessageSquareText,
   Mic,
   MicOff,
   Radio,
+  ScanSearch,
   Send,
+  ShieldAlert,
   Square,
   Volume2,
   VolumeX,
   X,
+  Zap,
 } from 'lucide-react';
 import type { JessicaChatMessage, JessicaSuggestedAction, NavTab } from '../types/trading';
 
 interface JessicaChatDrawerProps {
   telemetry: Record<string, unknown>;
+  mt5Ready: boolean;
+  quickRunEnabled: boolean;
   onNavigate: (tab: NavTab) => void;
   onOpenSettings: () => void;
+  onAnalyzeAll: () => Promise<{ summary: string }>;
+  onExecuteBestMt5: () => Promise<string>;
+  onStartQuickRun: () => void;
+  onStopQuickRun: () => void;
   onNotify: (title: string, detail?: string, tone?: 'success' | 'warning' | 'error' | 'info') => void;
 }
 
@@ -41,23 +51,31 @@ function getSpeechRecognitionCtor(): (new () => SpeechRecognitionInstance) | nul
 }
 
 const QUICK_PROMPTS = [
+  'Analyze everything now',
+  'Execute best trade on MT5',
+  'Start Quick MT5 bot',
   'Should I trade now?',
-  'Explain this setup',
-  'How do I add API keys?',
-  'Open Jessica Vision',
-  'Build a strategy',
   'Check my risk guards',
+  'Open Jessica Vision',
+  'Stop Quick bot',
 ];
 
 export const JessicaChatDrawer: React.FC<JessicaChatDrawerProps> = ({
   telemetry,
+  mt5Ready,
+  quickRunEnabled,
   onNavigate,
   onOpenSettings,
+  onAnalyzeAll,
+  onExecuteBestMt5,
+  onStartQuickRun,
+  onStopQuickRun,
   onNotify,
 }) => {
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [handsFreeMode, setHandsFreeMode] = useState(false);
   const [listening, setListening] = useState(false);
@@ -66,7 +84,7 @@ export const JessicaChatDrawer: React.FC<JessicaChatDrawerProps> = ({
     {
       id: 'welcome',
       role: 'assistant',
-      text: 'Hi! I am Jessica AI — your voice and chat guide for everything in AegisQuant Trader. Ask me about the current chart, risk limits, API status, screenshot scanning, strategy building, or tell me which screen to open.',
+      text: 'Hi! I am Jessica AI — your voice and chat trading copilot. I scan all live markets using all 12 strategies and every active AI and quant engine. Ask me to analyze everything, check risk guards, start Quick Money mode, or prepare a confirmed MT5 order when your bridge is connected.',
       stance: 'WAIT',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     },
@@ -163,15 +181,92 @@ export const JessicaChatDrawer: React.FC<JessicaChatDrawerProps> = ({
     [startMic, voiceEnabled]
   );
 
+  const appendAssistantNote = useCallback(
+    (text: string, stance: JessicaChatMessage['stance'] = 'WAIT', enginesSummary?: string, suggestedAction?: JessicaSuggestedAction) => {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: 'assistant',
+          text,
+          stance,
+          enginesSummary,
+          suggestedAction,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ]);
+      speak(text);
+    },
+    [speak]
+  );
+
+  const runAnalyzeAllAction = useCallback(async () => {
+    if (actionBusy) return;
+    setActionBusy(true);
+    try {
+      const result = await onAnalyzeAll();
+      appendAssistantNote(
+        result.summary,
+        /recommend waiting|no strong|unavailable/i.test(result.summary) ? 'WAIT' : 'ENTER',
+        'All 12 strategies + live AI & quant ensemble',
+        mt5Ready
+          ? { type: 'EXECUTE_BEST_MT5', label: 'Confirm & Execute Best on MT5' }
+          : { type: 'OPEN_SETTINGS', label: 'Connect MT5 Bridge' }
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Full market analysis failed.';
+      appendAssistantNote(msg, 'WAIT');
+    } finally {
+      setActionBusy(false);
+    }
+  }, [actionBusy, appendAssistantNote, mt5Ready, onAnalyzeAll]);
+
+  const runExecuteBestAction = useCallback(async () => {
+    if (actionBusy) return;
+    setActionBusy(true);
+    try {
+      const reply = await onExecuteBestMt5();
+      const blocked = /blocked|skipped|not connected/i.test(reply);
+      appendAssistantNote(
+        reply,
+        blocked ? 'WAIT' : 'ENTER',
+        'Verified across 12 strategies + all active engines',
+        !mt5Ready ? { type: 'OPEN_SETTINGS', label: 'Connect MT5 Bridge' } : undefined
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'MT5 execution failed.';
+      appendAssistantNote(msg, 'STOP_TRADING');
+    } finally {
+      setActionBusy(false);
+    }
+  }, [actionBusy, appendAssistantNote, mt5Ready, onExecuteBestMt5]);
+
   const runSuggestedAction = useCallback(
     (action: JessicaSuggestedAction) => {
       if (action.type === 'OPEN_SETTINGS') {
         onOpenSettings();
       } else if (action.type === 'NAVIGATE' && action.tab) {
         onNavigate(action.tab);
+      } else if (action.type === 'ANALYZE_ALL') {
+        void runAnalyzeAllAction();
+      } else if (action.type === 'EXECUTE_BEST_MT5') {
+        void runExecuteBestAction();
+      } else if (action.type === 'RUN_QUICK_MT5') {
+        onStartQuickRun();
+        appendAssistantNote(
+          mt5Ready
+            ? 'Quick Money bot started in MT5 Live mode. I will scan all markets, confirm with all active AI and quant engines, and execute qualifying setups with SL and TP1–TP3.'
+            : 'Quick Money bot started in Paper Mode because MT5 Bridge is not connected yet. Open Settings anytime to link your live Windows MT5 account.',
+          mt5Ready ? 'ENTER' : 'WAIT',
+          undefined,
+          { type: 'STOP_QUICK', label: 'Stop Quick Bot' }
+        );
+      } else if (action.type === 'STOP_QUICK') {
+        onStopQuickRun();
+        appendAssistantNote('Quick Money bot stopped immediately.', 'WAIT');
       }
     },
-    [onNavigate, onOpenSettings]
+    [appendAssistantNote, mt5Ready, onNavigate, onOpenSettings, onStartQuickRun, onStopQuickRun, runAnalyzeAllAction, runExecuteBestAction]
   );
 
   const sendMessage = useCallback(
@@ -211,19 +306,32 @@ export const JessicaChatDrawer: React.FC<JessicaChatDrawerProps> = ({
           text: data.reply,
           stance: data.stance,
           confidence: data.confidence,
+          enginesSummary: typeof data.enginesSummary === 'string' ? data.enginesSummary : undefined,
           suggestedAction: suggestedAction && suggestedAction.type !== 'NONE' ? suggestedAction : undefined,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         };
         setMessages((prev) => [...prev, assistantMsg]);
         speak(data.reply);
 
-        // Automatically execute explicit navigation requests like "Open Jessica Vision" or "Go to Settings"
-        if (
-          suggestedAction &&
-          suggestedAction.type !== 'NONE' &&
-          /\b(open|go to|take me to|show me|switch to)\b/i.test(content)
-        ) {
-          runSuggestedAction(suggestedAction);
+        // Automatically run read-only navigation or full-market analysis when explicitly requested.
+        // Never silently fire real-money MT5 orders from voice/chat — always require tapping the Confirm button!
+        if (suggestedAction && suggestedAction.type !== 'NONE') {
+          if (
+            (suggestedAction.type === 'NAVIGATE' || suggestedAction.type === 'OPEN_SETTINGS') &&
+            /\b(open|go to|take me to|show me|switch to)\b/i.test(content)
+          ) {
+            runSuggestedAction(suggestedAction);
+          } else if (
+            suggestedAction.type === 'ANALYZE_ALL' &&
+            /\b(analy[sz]e|scan|check all|everything|best signal|all engines|all strateg)\b/i.test(content)
+          ) {
+            void runAnalyzeAllAction();
+          } else if (
+            suggestedAction.type === 'STOP_QUICK' &&
+            /\b(stop|pause|halt|cancel)\b/i.test(content)
+          ) {
+            onStopQuickRun();
+          }
         }
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Unable to reach Jessica AI.';
@@ -242,7 +350,7 @@ export const JessicaChatDrawer: React.FC<JessicaChatDrawerProps> = ({
         setLoading(false);
       }
     },
-    [input, loading, messages, onNotify, runSuggestedAction, speak, telemetry]
+    [input, loading, messages, onNotify, onStopQuickRun, runAnalyzeAllAction, runSuggestedAction, speak, telemetry]
   );
 
   sendMessageRef.current = sendMessage;
@@ -286,6 +394,22 @@ export const JessicaChatDrawer: React.FC<JessicaChatDrawerProps> = ({
     );
   };
 
+  const actionButtonClass = (type: JessicaSuggestedAction['type']) => {
+    if (type === 'EXECUTE_BEST_MT5') {
+      return 'bg-emerald-600 hover:bg-emerald-500 border-emerald-400/50 text-white';
+    }
+    if (type === 'RUN_QUICK_MT5') {
+      return 'bg-violet-600 hover:bg-violet-500 border-violet-400/50 text-white';
+    }
+    if (type === 'STOP_QUICK') {
+      return 'bg-rose-600/90 hover:bg-rose-500 border-rose-400/50 text-white';
+    }
+    if (type === 'ANALYZE_ALL') {
+      return 'bg-sky-600/25 hover:bg-sky-600/40 border-sky-500/50 text-sky-200';
+    }
+    return 'bg-blue-600/20 hover:bg-blue-600/35 border-blue-500/40 text-blue-200';
+  };
+
   return (
     <>
       {!open && (
@@ -296,26 +420,44 @@ export const JessicaChatDrawer: React.FC<JessicaChatDrawerProps> = ({
         >
           <MessageSquareText className="w-4 h-4" />
           <span>Talk with Jessica</span>
+          {mt5Ready && (
+            <span className="h-2 w-2 rounded-full bg-emerald-300" title="MT5 Live Connected" />
+          )}
         </button>
       )}
 
       {open && (
-        <div className="fixed bottom-16 lg:bottom-6 right-3 lg:right-6 z-50 w-[calc(100vw-1.5rem)] max-w-sm h-[560px] max-h-[82vh] rounded-2xl border border-slate-700 bg-[#0D1320] shadow-2xl flex flex-col overflow-hidden">
+        <div className="fixed bottom-16 lg:bottom-6 right-3 lg:right-6 z-50 w-[calc(100vw-1.5rem)] max-w-sm h-[580px] max-h-[84vh] rounded-2xl border border-slate-700 bg-[#0D1320] shadow-2xl flex flex-col overflow-hidden">
           {/* Header */}
           <div className="px-4 py-3 border-b border-slate-800 bg-[#111827] flex items-center justify-between gap-2">
-            <div>
-              <div className="text-sm font-display font-semibold text-slate-100">Jessica AI Voice &amp; Chat</div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <div className="text-sm font-display font-semibold text-slate-100 truncate">
+                  Jessica AI Voice &amp; Chat
+                </div>
+                <span
+                  className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold border ${
+                    mt5Ready
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  {mt5Ready ? 'MT5 Live' : 'MT5 Off'}
+                </span>
+              </div>
               <div className="text-[11px] text-slate-400">
-                {listening
-                  ? 'Listening to your microphone...'
-                  : speaking
-                    ? 'Speaking reply...'
-                    : handsFreeMode
-                      ? 'Hands-free voice mode on'
-                      : 'Assists across every tool in the app'}
+                {actionBusy
+                  ? 'Running all strategies & engines...'
+                  : listening
+                    ? 'Listening to your microphone...'
+                    : speaking
+                      ? 'Speaking reply...'
+                      : handsFreeMode
+                        ? 'Hands-free voice mode on'
+                        : 'All 12 strategies · Multi-engine MT5 copilot'}
               </div>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 onClick={toggleHandsFree}
                 title={handsFreeMode ? 'Stop hands-free voice loop' : 'Start hands-free voice conversation'}
@@ -362,6 +504,64 @@ export const JessicaChatDrawer: React.FC<JessicaChatDrawerProps> = ({
             </div>
           </div>
 
+          {/* Direct 1-tap Analyze / Quick / MT5 control bar */}
+          <div className="px-3 py-2 border-b border-slate-800/80 bg-[#0B111D] flex items-center gap-1.5">
+            <button
+              onClick={() => { void runAnalyzeAllAction(); }}
+              disabled={actionBusy}
+              className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 disabled:opacity-50 border border-sky-500/40 text-sky-200 text-[10px] font-semibold whitespace-nowrap"
+            >
+              <ScanSearch className="w-3 h-3" />
+              Analyze All
+            </button>
+            <button
+              onClick={() => {
+                if (mt5Ready) {
+                  void runExecuteBestAction();
+                } else {
+                  onOpenSettings();
+                }
+              }}
+              disabled={actionBusy}
+              title={
+                mt5Ready
+                  ? 'Analyze everything with all 12 strategies & active engines, then send the best confirmed order to MT5'
+                  : 'Connect your Windows MT5 Bridge in Settings first'
+              }
+              className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg disabled:opacity-50 border text-[10px] font-semibold whitespace-nowrap ${
+                mt5Ready
+                  ? 'bg-emerald-600/25 hover:bg-emerald-600/40 border-emerald-500/50 text-emerald-200'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
+              }`}
+            >
+              <Zap className="w-3 h-3" />
+              {mt5Ready ? 'Best → MT5' : 'Connect MT5'}
+            </button>
+            <button
+              onClick={() => {
+                if (quickRunEnabled) {
+                  onStopQuickRun();
+                  appendAssistantNote('Quick Money bot stopped.', 'WAIT');
+                } else {
+                  onStartQuickRun();
+                  appendAssistantNote(
+                    mt5Ready
+                      ? 'Quick Money bot started in MT5 Live mode.'
+                      : 'Quick Money bot started in Paper Mode.',
+                    mt5Ready ? 'ENTER' : 'WAIT'
+                  );
+                }
+              }}
+              className={`px-2.5 py-1.5 rounded-lg border text-[10px] font-semibold whitespace-nowrap ${
+                quickRunEnabled
+                  ? 'bg-rose-600/25 hover:bg-rose-600/40 border-rose-500/50 text-rose-200'
+                  : 'bg-violet-600/20 hover:bg-violet-600/35 border-violet-500/40 text-violet-200'
+              }`}
+            >
+              {quickRunEnabled ? 'Stop Quick' : 'Run Quick'}
+            </button>
+          </div>
+
           {/* Messages */}
           <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
             {messages.map((m) => (
@@ -370,7 +570,7 @@ export const JessicaChatDrawer: React.FC<JessicaChatDrawerProps> = ({
                 className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}
               >
                 <div
-                  className={`max-w-[90%] rounded-xl px-3 py-2 leading-relaxed ${
+                  className={`max-w-[92%] rounded-xl px-3 py-2 leading-relaxed ${
                     m.role === 'user'
                       ? 'bg-blue-600 text-white'
                       : 'bg-[#111827] border border-slate-800 text-slate-200'
@@ -378,23 +578,44 @@ export const JessicaChatDrawer: React.FC<JessicaChatDrawerProps> = ({
                 >
                   {m.role === 'assistant' && stanceBadge(m.stance)}
                   <p>{m.text}</p>
+                  {m.role === 'assistant' && m.enginesSummary && (
+                    <div className="mt-1.5 flex items-center gap-1 text-[10px] text-slate-400">
+                      <Cpu className="w-3 h-3 shrink-0 text-sky-400" />
+                      <span className="truncate">{m.enginesSummary}</span>
+                    </div>
+                  )}
                   {m.role === 'assistant' && m.suggestedAction && (
-                    <button
-                      onClick={() => runSuggestedAction(m.suggestedAction!)}
-                      className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-blue-200 text-[11px] font-semibold"
-                    >
-                      <span>{m.suggestedAction.label || 'Open View'}</span>
-                      <ArrowRight className="w-3 h-3" />
-                    </button>
+                    <div className="mt-2">
+                      {m.suggestedAction.type === 'EXECUTE_BEST_MT5' && (
+                        <div className="mb-1 flex items-center gap-1 text-[10px] text-amber-300">
+                          <ShieldAlert className="w-3 h-3 shrink-0" />
+                          <span>Tap to verify all engines &amp; send real MT5 order</span>
+                        </div>
+                      )}
+                      <button
+                        disabled={actionBusy}
+                        onClick={() => runSuggestedAction(m.suggestedAction!)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-[11px] font-semibold disabled:opacity-50 ${actionButtonClass(
+                          m.suggestedAction.type
+                        )}`}
+                      >
+                        <span>{m.suggestedAction.label || 'Open View'}</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </div>
                   )}
                 </div>
                 <span className="mt-0.5 text-[10px] text-slate-500 px-1">{m.timestamp}</span>
               </div>
             ))}
-            {loading && (
+            {(loading || actionBusy) && (
               <div className="flex items-center gap-2 text-slate-400 text-[11px]">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Jessica is checking live charts, settings &amp; risk guards...</span>
+                <span>
+                  {actionBusy
+                    ? 'Jessica is analyzing all markets, 12 strategies & active engines...'
+                    : 'Jessica is checking all live engines, MT5 status & risk guards...'}
+                </span>
               </div>
             )}
             <div ref={endRef} />

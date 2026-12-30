@@ -12,7 +12,7 @@ import {
   where,
 } from 'firebase/firestore';
 import type { BrokerAdapter, ClosedTrade, RiskSettings, TradingMode } from '../types/trading';
-import { db, handleFirestoreError, isTransientOfflineError, OperationType } from './firebase';
+import { db, handleFirestoreError, OperationType } from './firebase';
 
 function sanitizeId(raw: string, fallback = 'item'): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
@@ -69,6 +69,13 @@ export async function ensureUserProfile(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      if (status === 'pending') {
+        void fetch('/api/admin/notify-signup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uid, displayName: safeName, email: safeEmail }),
+        }).catch(() => {});
+      }
       return { uid, displayName: safeName, email: safeEmail, status, createdAtMs: Date.now() };
     }
     const d = snap.data();

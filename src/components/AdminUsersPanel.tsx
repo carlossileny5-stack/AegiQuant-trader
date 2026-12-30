@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Clock, RefreshCw, ShieldBan, Users } from 'lucide-react';
+import { CheckCircle2, Clock, Mail, RefreshCw, ShieldBan, Users } from 'lucide-react';
 import {
   ADMIN_EMAIL,
   isPreApprovedEmail,
@@ -10,10 +10,11 @@ import {
 } from '../lib/cloudSync';
 
 interface AdminUsersPanelProps {
+  resendConfigured?: boolean;
   onNotify: (title: string, detail?: string, tone?: 'success' | 'info' | 'warning' | 'error') => void;
 }
 
-export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({ onNotify }) => {
+export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({ resendConfigured = false, onNotify }) => {
   const [users, setUsers] = useState<AppUserRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyUid, setBusyUid] = useState<string | null>(null);
@@ -86,6 +87,31 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({ onNotify }) =>
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           Refresh Users
         </button>
+      </div>
+
+      {/* Real Email Approval Notification Status */}
+      <div
+        className={`rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs ${
+          resendConfigured
+            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+            : 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+        }`}
+      >
+        <div className="flex items-start gap-2.5">
+          <Mail className="w-4 h-4 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-semibold">
+              {resendConfigured
+                ? `Email Signup Alerts Active → ${ADMIN_EMAIL}`
+                : 'Automatic Email Alerts Not Configured Yet'}
+            </div>
+            <div className="mt-0.5 opacity-90">
+              {resendConfigured
+                ? 'Every new pending signup automatically sends an email to you with a direct link back here to Approve or Block.'
+                : `To receive automatic emails at ${ADMIN_EMAIL} when someone signs up, add your free RESEND_API_KEY (from resend.com) in server Secrets / Render Environment. Until then, all new signups stay locked in Pending here until you approve them.`}
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* KPI Strip */}
@@ -172,6 +198,14 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({ onNotify }) =>
                           <span className="text-[11px] text-slate-500">Owner</span>
                         ) : (
                           <div className="inline-flex items-center gap-1.5">
+                            <a
+                              href={`mailto:${encodeURIComponent(u.email)}?subject=${encodeURIComponent('AegisQuant Trader Account Access')}`}
+                              className="px-2 py-1 rounded border border-slate-700 hover:bg-slate-800 text-sky-300 text-[11px] font-medium inline-flex items-center gap-1"
+                              title={`Email ${u.email}`}
+                            >
+                              <Mail className="w-3 h-3" />
+                              Email
+                            </a>
                             {u.status !== 'approved' && (
                               <button
                                 onClick={() => handleSetStatus(u, 'approved')}

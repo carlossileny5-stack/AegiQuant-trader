@@ -101,6 +101,9 @@ export const AccessGate: React.FC<AccessGateProps> = ({
               Mingokhoza@gmail.com
             </a>
           </div>
+          <div className="pt-2 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+            designed by <span className="text-sky-400">MINGO WALKER</span>
+          </div>
         </div>
       </div>
       <OfflineIndicator />

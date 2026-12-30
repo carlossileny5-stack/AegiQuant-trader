@@ -65,6 +65,43 @@ const normalizeSymbolForApp = (sym: string): string => {
   return sym;
 };
 
+function getLocalDayKey(iso?: string): string {
+  if (!iso) return 'TBD';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'TBD';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatDayChip(dayKey: string, todayKey: string): string {
+  if (dayKey === 'TBD') return 'TBD';
+  const [y, m, d] = dayKey.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  const short = dt.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+  return dayKey === todayKey ? `${short} (Today)` : short;
+}
+
+function formatDayHeading(dayKey: string, todayKey: string): string {
+  if (dayKey === 'TBD') return 'Time To Be Announced';
+  const [y, m, d] = dayKey.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  const label = dt.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
+  return dayKey === todayKey ? `${label} — Today` : label;
+}
+
+function formatExactDayTime(iso?: string): { dayLabel: string; localTime: string; utcTime: string } {
+  if (!iso) return { dayLabel: 'TBD', localTime: 'TBD', utcTime: '' };
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return { dayLabel: 'TBD', localTime: 'TBD', utcTime: '' };
+  return {
+    dayLabel: dt.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }),
+    localTime: dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    utcTime: dt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }) + ' UTC',
+  };
+}
+
 export const NewsCalendar: React.FC<NewsCalendarProps> = ({
   events,
   headlines = [],
@@ -89,6 +126,7 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
   const [viewMode, setViewMode] = useState<'all' | 'calendar' | 'headlines'>('all');
   const [filter, setFilter] = useState<'All' | 'High' | 'Medium' | 'Low'>('All');
   const [currencyFilter, setCurrencyFilter] = useState<string>('ALL');
+  const [dayFilter, setDayFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [localBriefing, setLocalBriefing] = useState<NewsBriefing | null>(null);
   const [localLoading, setLocalLoading] = useState(false);
@@ -98,6 +136,77 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
   const [analyses, setAnalyses] = useState<Record<string, NewsEventAnalysis>>({});
   const [analyzingId, setAnalyzingId] = useState<string | null>(null);
   const [itemErrors, setItemErrors] = useState<Record<string, string>>({});
+
+  // Manual live release analyzer state (zero fake live data)
+  const [showManualAnalyzer, setShowManualAnalyzer] = useState(false);
+  const [manualTitle, setManualTitle] = useState('');
+  const [manualCurrency, setManualCurrency] = useState('USD');
+  const [manualActual, setManualActual] = useState('');
+  const [manualForecast, setManualForecast] = useState('');
+  const [manualPrevious, setManualPrevious] = useState('');
+  const [manualRevision, setManualRevision] = useState('');
+  const [manualSecondary, setManualSecondary] = useState('');
+  const [manualAsset, setManualAsset] = useState('XAU/USD');
+  const [manualPrice, setManualPrice] = useState('');
+  const [manualSeconds, setManualSeconds] = useState('');
+  const [manualAnalysis, setManualAnalysis] = useState<NewsEventAnalysis | null>(null);
+  const [manualBusy, setManualBusy] = useState(false);
+  const [manualError, setManualError] = useState<string | null>(null);
+
+  const loadUserProvidedNfpTemplate = () => {
+    setManualTitle('US Non-Farm Payrolls (NFP)');
+    setManualCurrency('USD');
+    setManualActual('256K');
+    setManualForecast('164K');
+    setManualPrevious('212K');
+    setManualRevision('Revised from 227K');
+    setManualSecondary('Unemployment Rate: Actual 4.1% vs Forecast 4.2% | Average Hourly Earnings m/m: Actual 0.3% vs Forecast 0.3%');
+    setManualAsset('XAU/USD');
+    setManualPrice('2645.50');
+    setManualSeconds('45');
+    setManualError(null);
+  };
+
+  const analyzeManualRelease = async () => {
+    if (!manualTitle.trim()) {
+      setManualError('Enter an event name (e.g. US Non-Farm Payrolls, CPI, FOMC).');
+      return;
+    }
+    setManualBusy(true);
+    setManualError(null);
+    try {
+      const res = await fetch('/api/ai/analyze-news-event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'manual_release',
+          event: {
+            id: `manual-${Date.now()}`,
+            title: manualTitle.trim(),
+            currency: manualCurrency.trim().toUpperCase() || 'USD',
+            impact: 'High',
+            actual: manualActual.trim(),
+            forecast: manualForecast.trim(),
+            previous: manualPrevious.trim(),
+            revisionNote: manualRevision.trim(),
+            secondaryMetrics: manualSecondary.trim(),
+            targetAsset: manualAsset.trim(),
+            currentPrice: manualPrice.trim(),
+            manualSecondsSinceRelease: manualSeconds.trim(),
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to analyze manual release.');
+      const analysis = data.analysis as NewsEventAnalysis;
+      setManualAnalysis(analysis);
+      onNewsAnalysisResult?.(manualTitle.trim(), manualCurrency.trim().toUpperCase() || 'USD', analysis);
+    } catch (err: unknown) {
+      setManualError(err instanceof Error ? err.message : 'Unable to analyze release right now.');
+    } finally {
+      setManualBusy(false);
+    }
+  };
 
   const briefing = extBriefing !== undefined ? extBriefing : localBriefing;
   const loading = extLoading !== undefined ? extLoading : localLoading;
@@ -110,30 +219,51 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
     return ['ALL', ...Array.from(set).sort()];
   }, [events, headlines]);
 
+  const todayKey = useMemo(() => getLocalDayKey(new Date().toISOString()), []);
+
+  const availableDays = useMemo(() => {
+    const keys = new Set<string>();
+    events.forEach((e) => keys.add(getLocalDayKey(e.event_time_utc)));
+    return Array.from(keys).sort();
+  }, [events]);
+
   const filteredEvents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return events.filter((e) => {
       if (filter !== 'All' && e.impact !== filter) return false;
       if (currencyFilter !== 'ALL' && e.currency !== currencyFilter) return false;
+      if (dayFilter !== 'ALL' && getLocalDayKey(e.event_time_utc) !== dayFilter) return false;
       if (q) {
         const hay = `${e.title} ${e.currency} ${(e.affectedSymbols ?? []).join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [events, filter, currencyFilter, searchQuery]);
+  }, [events, filter, currencyFilter, dayFilter, searchQuery]);
+
+  const groupedEventsByDay = useMemo(() => {
+    const map = new Map<string, EconomicEvent[]>();
+    for (const evt of filteredEvents) {
+      const k = getLocalDayKey(evt.event_time_utc);
+      const list = map.get(k);
+      if (list) list.push(evt);
+      else map.set(k, [evt]);
+    }
+    return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
+  }, [filteredEvents]);
 
   const filteredHeadlines = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return headlines.filter((h) => {
       if (currencyFilter !== 'ALL' && !(h.currencies ?? []).includes(currencyFilter)) return false;
+      if (dayFilter !== 'ALL' && getLocalDayKey(h.published_utc) !== dayFilter) return false;
       if (q) {
         const hay = `${h.title} ${h.summary} ${h.source} ${(h.affectedSymbols ?? []).join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [headlines, currencyFilter, searchQuery]);
+  }, [headlines, currencyFilter, dayFilter, searchQuery]);
 
   const runBriefing = async () => {
     if (onAnalyzeNews) {
@@ -215,7 +345,10 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
     const isStale = analysis.status === 'STALE_DATA' || analysis.stale_data;
     const isBuy = analysis.action === 'BUY' && !isWaitNoData;
     const isSell = analysis.action === 'SELL' && !isWaitNoData;
-    const execMode = analysis.risk_controls?.execution_mode ?? 'BLOCK_TRADES';
+    const execMode =
+      analysis.risk_controls?.execution_mode ??
+      (isWaitNoData ? 'WAIT_FOR_SPREAD_SETTLE' : 'BLOCK_TRADES');
+    const cooldownMin = analysis.risk_controls?.recommended_cooldown_minutes ?? 0;
     const pcb = analysis.primary_currency_bias;
 
     return (
@@ -276,25 +409,47 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
           </div>
 
           {/* Risk Control Execution Badge */}
-          <span
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-bold border ${
-              execMode === 'EXECUTE_ALLOWED'
-                ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/40'
-                : execMode === 'WAIT_FOR_SPREAD_SETTLE'
-                  ? 'bg-amber-600/20 text-amber-200 border-amber-500/40'
-                  : 'bg-rose-600/20 text-rose-300 border-rose-500/40'
-            }`}
-          >
-            {execMode === 'EXECUTE_ALLOWED' ? (
-              <CheckCircle2 className="w-3 h-3" />
-            ) : (
-              <AlertTriangle className="w-3 h-3" />
-            )}
-            {execMode}
-            {analysis.risk_controls?.recommended_cooldown_minutes > 0
-              ? ` · ${analysis.risk_controls.recommended_cooldown_minutes}m cooldown`
-              : ''}
-          </span>
+          {(() => {
+            let badgeLabel = 'EXECUTE ALLOWED';
+            let badgeClass = 'bg-emerald-600/20 text-emerald-300 border-emerald-500/40';
+            let isOk = false;
+
+            if (isWaitNoData && cooldownMin <= 0) {
+              badgeLabel = 'NO PRINT YET — WAIT';
+              badgeClass = 'bg-slate-700/60 text-slate-200 border-slate-500/40';
+            } else if (isWaitNoData && cooldownMin > 0) {
+              badgeLabel = `AWAITING PRINT · ${cooldownMin}m cooldown`;
+              badgeClass = 'bg-amber-600/20 text-amber-200 border-amber-500/40';
+            } else if (isStale && cooldownMin <= 0) {
+              badgeLabel = 'PAST EVENT — NO COOLDOWN';
+              badgeClass = 'bg-slate-700/60 text-slate-200 border-slate-500/40';
+            } else if (execMode === 'EXECUTE_ALLOWED') {
+              badgeLabel = 'EXECUTE ALLOWED';
+              badgeClass = 'bg-emerald-600/20 text-emerald-300 border-emerald-500/40';
+              isOk = true;
+            } else if (execMode === 'WAIT_FOR_SPREAD_SETTLE') {
+              badgeLabel =
+                cooldownMin > 0 ? `WAIT FOR SPREAD · ${cooldownMin}m` : 'WAIT FOR CONFIRMATION';
+              badgeClass = 'bg-amber-600/20 text-amber-200 border-amber-500/40';
+            } else {
+              badgeLabel =
+                cooldownMin > 0 ? `BLOCKED · ${cooldownMin}m cooldown` : 'NO TRADE — WHIPSAW RISK';
+              badgeClass = 'bg-rose-600/20 text-rose-300 border-rose-500/40';
+            }
+
+            return (
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-bold border ${badgeClass}`}
+              >
+                {isOk ? (
+                  <CheckCircle2 className="w-3 h-3" />
+                ) : (
+                  <AlertTriangle className="w-3 h-3" />
+                )}
+                {badgeLabel}
+              </span>
+            );
+          })()}
         </div>
 
         {/* Whipsaw / Stale Warnings */}
@@ -352,6 +507,29 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
             <span className="font-mono font-bold text-slate-100">{analysis.confidence}%</span>
           </div>
         </div>
+
+        {/* Strict Quantitative Macro Output Format */}
+        {analysis.strict_report && (
+          <div className="rounded-lg border border-sky-500/25 bg-[#090E18] p-3 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-sky-400">
+                Institutional Macro Signal Report
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(analysis.strict_report || '').catch(() => {});
+                }}
+                className="text-[10px] font-semibold text-slate-400 hover:text-sky-300"
+              >
+                Copy Report
+              </button>
+            </div>
+            <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-slate-200">
+              {analysis.strict_report}
+            </pre>
+          </div>
+        )}
 
         {/* Institutional Rationale */}
         <div className="space-y-1">
@@ -605,6 +783,137 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
         </div>
       )}
 
+      {/* Manual Live Release Analyzer (User-Entered Real-Time Releases) */}
+      <div className="rounded-xl border border-slate-800 bg-[#111827] overflow-hidden">
+        <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 bg-[#0D1320]">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
+            <Sparkles className="w-4 h-4 text-[#26a69a]" />
+            <span>Quantitative Macro &amp; Live Release Analyzer</span>
+            <span className="text-[10px] font-normal text-slate-400">
+              (NFP · FOMC · CPI · PPI · GDP · Rates · Retail Sales)
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setShowManualAnalyzer(true);
+                loadUserProvidedNfpTemplate();
+              }}
+              className="px-2.5 py-1 rounded-md border border-amber-500/35 bg-amber-500/10 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20"
+            >
+              Load NFP Sample
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowManualAnalyzer((v) => !v)}
+              className="px-2.5 py-1 rounded-md border border-slate-700 bg-[#111827] text-[11px] font-semibold text-slate-200 hover:border-slate-500"
+            >
+              {showManualAnalyzer ? 'Hide Form' : 'Paste Live Release'}
+            </button>
+          </div>
+        </div>
+
+        {showManualAnalyzer && (
+          <div className="p-4 space-y-3 border-t border-slate-800">
+            <p className="text-[11px] text-slate-400">
+              Paste exact live release figures below. If <strong>Actual</strong> is empty or marked <code>Pending</code>, the engine strictly returns <strong>WAIT / NO TRADE (0% confidence)</strong>. Note: the <em>Load NFP Sample</em> button fills a static user-provided example — it is <strong>not</strong> a live release.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+              <input
+                type="text"
+                value={manualTitle}
+                onChange={(e) => setManualTitle(e.target.value)}
+                placeholder="Event (e.g. US Non-Farm Payrolls)"
+                className="rounded-lg border border-slate-700 bg-[#0D1320] px-3 py-2 text-slate-100 placeholder:text-slate-500"
+              />
+              <input
+                type="text"
+                value={manualCurrency}
+                onChange={(e) => setManualCurrency(e.target.value.toUpperCase())}
+                placeholder="Currency (e.g. USD)"
+                className="rounded-lg border border-slate-700 bg-[#0D1320] px-3 py-2 text-slate-100 font-mono placeholder:text-slate-500"
+              />
+              <input
+                type="text"
+                value={manualActual}
+                onChange={(e) => setManualActual(e.target.value)}
+                placeholder="Actual (leave blank if Pending)"
+                className="rounded-lg border border-slate-700 bg-[#0D1320] px-3 py-2 text-slate-100 font-mono placeholder:text-slate-500"
+              />
+              <input
+                type="text"
+                value={manualForecast}
+                onChange={(e) => setManualForecast(e.target.value)}
+                placeholder="Forecast (e.g. 164K)"
+                className="rounded-lg border border-slate-700 bg-[#0D1320] px-3 py-2 text-slate-100 font-mono placeholder:text-slate-500"
+              />
+              <input
+                type="text"
+                value={manualPrevious}
+                onChange={(e) => setManualPrevious(e.target.value)}
+                placeholder="Previous (e.g. 212K)"
+                className="rounded-lg border border-slate-700 bg-[#0D1320] px-3 py-2 text-slate-100 font-mono placeholder:text-slate-500"
+              />
+              <input
+                type="text"
+                value={manualRevision}
+                onChange={(e) => setManualRevision(e.target.value)}
+                placeholder="Revision (e.g. Revised from 227K)"
+                className="rounded-lg border border-slate-700 bg-[#0D1320] px-3 py-2 text-slate-100 placeholder:text-slate-500"
+              />
+              <input
+                type="text"
+                value={manualAsset}
+                onChange={(e) => setManualAsset(e.target.value)}
+                placeholder="Target Asset (e.g. XAU/USD)"
+                className="rounded-lg border border-slate-700 bg-[#0D1320] px-3 py-2 text-slate-100 font-mono placeholder:text-slate-500"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={manualPrice}
+                  onChange={(e) => setManualPrice(e.target.value)}
+                  placeholder="Price (2645.50)"
+                  className="rounded-lg border border-slate-700 bg-[#0D1320] px-2.5 py-2 text-slate-100 font-mono placeholder:text-slate-500"
+                />
+                <input
+                  type="text"
+                  value={manualSeconds}
+                  onChange={(e) => setManualSeconds(e.target.value)}
+                  placeholder="Sec ago (45)"
+                  className="rounded-lg border border-slate-700 bg-[#0D1320] px-2.5 py-2 text-slate-100 font-mono placeholder:text-slate-500"
+                />
+              </div>
+              <input
+                type="text"
+                value={manualSecondary}
+                onChange={(e) => setManualSecondary(e.target.value)}
+                placeholder="Secondary Metrics (e.g. Unemployment 4.1% vs 4.2% | AHE 0.3% vs 0.3%)"
+                className="sm:col-span-2 lg:col-span-3 rounded-lg border border-slate-700 bg-[#0D1320] px-3 py-2 text-slate-100 placeholder:text-slate-500"
+              />
+              <button
+                type="button"
+                onClick={() => { void analyzeManualRelease(); }}
+                disabled={manualBusy}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#26a69a] hover:bg-[#2bbbad] disabled:opacity-60 px-4 py-2 text-xs font-semibold text-white"
+              >
+                {manualBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                {manualBusy ? 'Analyzing...' : 'Analyze Release'}
+              </button>
+            </div>
+
+            {manualError && (
+              <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300">
+                {manualError}
+              </div>
+            )}
+
+            {manualAnalysis && renderAnalysisCard('manual-release', manualAnalysis)}
+          </div>
+        )}
+      </div>
+
       {/* Unified View Switcher + Filters */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#111827] px-4 py-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -674,10 +983,174 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
         </span>
       </div>
 
-      {/* SECTION 1: LIVE BREAKING HEADLINES (Every Headline Has Analyze Live Button) */}
+      {/* Day of Week Filter Bar */}
+      {availableDays.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            onClick={() => setDayFilter('ALL')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+              dayFilter === 'ALL'
+                ? 'bg-amber-600 border-amber-400 text-white'
+                : 'bg-[#111827] border-slate-800 text-slate-300 hover:border-slate-600'
+            }`}
+          >
+            All Week ({events.length})
+          </button>
+          {availableDays.map((dKey) => {
+            const count = events.filter((e) => getLocalDayKey(e.event_time_utc) === dKey).length;
+            return (
+              <button
+                key={dKey}
+                onClick={() => setDayFilter(dKey)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                  dayFilter === dKey
+                    ? 'bg-blue-600 border-blue-400 text-white'
+                    : dKey === todayKey
+                      ? 'bg-sky-500/10 border-sky-500/35 text-sky-300 hover:border-sky-400'
+                      : 'bg-[#111827] border-slate-800 text-slate-300 hover:border-slate-600'
+                }`}
+              >
+                {formatDayChip(dKey, todayKey)} ({count})
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* SECTION 1: FULL WEEK ECONOMIC CALENDAR (Grouped by Day, Exact Day & Time + Analyze Button on EVERY Event) */}
+      {(viewMode === 'all' || viewMode === 'calendar') && (
+        <div className="rounded-xl border border-slate-800 bg-[#111827] overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+              <CalendarClock className="w-4 h-4 text-amber-400" />
+              <span>Full Week Economic News Calendar ({filteredEvents.length})</span>
+            </div>
+            <span className="text-[11px] text-slate-500">All days · Local time + UTC · Analyze button on every release</span>
+          </div>
+
+          {groupedEventsByDay.length === 0 ? (
+            <div className="py-10 px-4 text-center text-xs text-slate-400">
+              No matching economic releases loaded from the live weekly calendar right now.
+            </div>
+          ) : (
+            groupedEventsByDay.map(([dayKey, dayEvents]) => (
+              <div key={dayKey} className="border-b border-slate-800 last:border-b-0">
+                <div
+                  className={`px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold ${
+                    dayKey === todayKey
+                      ? 'bg-sky-500/10 text-sky-200 border-y border-sky-500/20'
+                      : 'bg-[#0D1320] text-slate-300 border-b border-slate-800/80'
+                  }`}
+                >
+                  <span>{formatDayHeading(dayKey, todayKey)}</span>
+                  <span className="text-[11px] font-mono text-slate-400">
+                    {dayEvents.length} event{dayEvents.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+
+                <div className="divide-y divide-slate-800/70">
+                  {dayEvents.map((evt) => {
+                    const analysis = analyses[evt.id];
+                    const isAnalyzing = analyzingId === evt.id;
+                    const itemErr = itemErrors[evt.id];
+                    const hasActual = Boolean(evt.actual && evt.actual !== '—' && evt.actual !== 'N/A');
+                    const dtInfo = formatExactDayTime(evt.event_time_utc);
+
+                    return (
+                      <div key={evt.id} className="p-4 hover:bg-slate-800/20 transition-colors space-y-3">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="space-y-1.5 min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-100 font-mono text-[11px] font-bold">
+                                {evt.currency}
+                              </span>
+                              <span
+                                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                                  evt.impact === 'High'
+                                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/35'
+                                    : evt.impact === 'Medium'
+                                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                                      : 'bg-slate-800 text-slate-400 border-slate-700'
+                                }`}
+                              >
+                                {evt.impact} Impact
+                              </span>
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0D1320] border border-slate-700 text-[11px] font-mono text-sky-300">
+                                <Clock className="w-3 h-3" />
+                                {dtInfo.dayLabel} · {dtInfo.localTime}
+                                {dtInfo.utcTime ? ` (${dtInfo.utcTime})` : ''}
+                              </span>
+                              <span className="text-[11px] font-mono text-slate-400">
+                                {evt.timeLabel}
+                              </span>
+                              {!hasActual && (
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                                  Awaiting Actual
+                                </span>
+                              )}
+                              {evt.stale_data && (
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                  Released &gt;60m ago
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="text-sm font-semibold text-slate-100">{evt.title}</div>
+
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono text-slate-400">
+                              <span>
+                                Actual:{' '}
+                                <strong className={hasActual ? 'text-sky-300' : 'text-slate-500'}>
+                                  {hasActual ? evt.actual : 'N/A'}
+                                </strong>
+                              </span>
+                              <span>
+                                Forecast: <strong className="text-slate-200">{evt.forecast}</strong>
+                              </span>
+                              <span>
+                                Previous: <strong className="text-slate-300">{evt.previous}</strong>
+                              </span>
+                              <span className="font-sans text-slate-500">
+                                Affects: {(evt.affectedSymbols ?? []).join(', ') || evt.currency}
+                              </span>
+                            </div>
+                          </div>
+
+                          <button
+                            onClick={() => { void analyzeCalendarEvent(evt); }}
+                            disabled={isAnalyzing}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#26a69a] hover:bg-[#2bbbad] disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                          >
+                            {isAnalyzing ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Sparkles className="w-3.5 h-3.5" />
+                            )}
+                            {isAnalyzing ? 'Analyzing...' : analysis ? 'Re-Analyze' : 'Analyze Live'}
+                          </button>
+                        </div>
+
+                        {itemErr && (
+                          <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300">
+                            {itemErr}
+                          </div>
+                        )}
+
+                        {analysis && renderAnalysisCard(evt.id, analysis)}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* SECTION 2: LIVE BREAKING HEADLINES (Every Headline Has Exact Day/Time + Analyze Button) */}
       {(viewMode === 'all' || viewMode === 'headlines') && (
         <div className="rounded-xl border border-slate-800 bg-[#111827] overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
               <Newspaper className="w-4 h-4 text-sky-400" />
               <span>Real-Time Trusted Financial News Headlines ({filteredHeadlines.length})</span>
@@ -695,10 +1168,11 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
                 const analysis = analyses[hl.id];
                 const isAnalyzing = analyzingId === hl.id;
                 const itemErr = itemErrors[hl.id];
+                const dtInfo = formatExactDayTime(hl.published_utc);
                 return (
                   <div key={hl.id} className="p-4 hover:bg-slate-800/20 transition-colors space-y-3">
                     <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="space-y-1 min-w-0 flex-1">
+                      <div className="space-y-1.5 min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[10px] font-bold">
                             {hl.source}
@@ -708,8 +1182,12 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
                               {ccy}
                             </span>
                           ))}
-                          <span className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-400">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0D1320] border border-slate-700 text-[11px] font-mono text-sky-300">
                             <Clock className="w-3 h-3" />
+                            {dtInfo.dayLabel} · {dtInfo.localTime}
+                            {dtInfo.utcTime ? ` (${dtInfo.utcTime})` : ''}
+                          </span>
+                          <span className="text-[11px] font-mono text-slate-400">
                             {hl.minutes_ago < 60 ? `${hl.minutes_ago}m ago` : `${Math.round(hl.minutes_ago / 60)}h ago`}
                           </span>
                           {hl.stale_data && (
@@ -753,7 +1231,7 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
                         ) : (
                           <Sparkles className="w-3.5 h-3.5" />
                         )}
-                        {isAnalyzing ? 'Analyzing...' : analysis ? 'Re-Analyze Live' : 'Analyze Live'}
+                        {isAnalyzing ? 'Analyzing...' : analysis ? 'Re-Analyze' : 'Analyze Live'}
                       </button>
                     </div>
 
@@ -764,114 +1242,6 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
                     )}
 
                     {analysis && renderAnalysisCard(hl.id, analysis)}
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* SECTION 2: ECONOMIC CALENDAR RELEASES (Every Event Has Analyze Live Button) */}
-      {(viewMode === 'all' || viewMode === 'calendar') && (
-        <div className="rounded-xl border border-slate-800 bg-[#111827] overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <CalendarClock className="w-4 h-4 text-amber-400" />
-              <span>Economic Calendar Releases ({filteredEvents.length})</span>
-            </div>
-            <span className="text-[11px] text-slate-500">Forex Factory weekly live feed</span>
-          </div>
-
-          <div className="divide-y divide-slate-800/80">
-            {filteredEvents.length === 0 ? (
-              <div className="py-10 px-4 text-center text-xs text-slate-400">
-                No matching economic releases loaded from the live calendar feed right now.
-              </div>
-            ) : (
-              filteredEvents.map((evt) => {
-                const analysis = analyses[evt.id];
-                const isAnalyzing = analyzingId === evt.id;
-                const itemErr = itemErrors[evt.id];
-                const hasActual = Boolean(evt.actual && evt.actual !== '—' && evt.actual !== 'N/A');
-
-                return (
-                  <div key={evt.id} className="p-4 hover:bg-slate-800/20 transition-colors space-y-3">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="space-y-1 min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-100 font-mono text-[11px] font-bold">
-                            {evt.currency}
-                          </span>
-                          <span
-                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
-                              evt.impact === 'High'
-                                ? 'bg-rose-500/15 text-rose-300 border-rose-500/35'
-                                : evt.impact === 'Medium'
-                                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
-                                  : 'bg-slate-800 text-slate-400 border-slate-700'
-                            }`}
-                          >
-                            {evt.impact} Impact
-                          </span>
-                          <span className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-400">
-                            <Clock className="w-3 h-3" />
-                            {evt.timeLabel}
-                          </span>
-                          {!hasActual && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                              Awaiting Actual
-                            </span>
-                          )}
-                          {evt.stale_data && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                              Stale (&gt;60m)
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="text-sm font-semibold text-slate-100">{evt.title}</div>
-
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono text-slate-400">
-                          <span>
-                            Actual:{' '}
-                            <strong className={hasActual ? 'text-sky-300' : 'text-slate-500'}>
-                              {hasActual ? evt.actual : 'N/A'}
-                            </strong>
-                          </span>
-                          <span>
-                            Forecast: <strong className="text-slate-200">{evt.forecast}</strong>
-                          </span>
-                          <span>
-                            Previous: <strong className="text-slate-300">{evt.previous}</strong>
-                          </span>
-                          <span className="font-sans text-slate-500">
-                            Affects: {(evt.affectedSymbols ?? []).join(', ') || evt.currency}
-                          </span>
-                        </div>
-                      </div>
-
-                      <button
-                        onClick={() => { void analyzeCalendarEvent(evt); }}
-                        disabled={isAnalyzing}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#26a69a] hover:bg-[#2bbbad] disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
-                      >
-                        {isAnalyzing ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Sparkles className="w-3.5 h-3.5" />
-                        )}
-                        {isAnalyzing ? 'Analyzing...' : analysis ? 'Re-Analyze Live' : 'Analyze Live'}
-                      </button>
-                    </div>
-
-                    {itemErr && (
-                      <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300">
-                        {itemErr}
-                      </div>
-                    )}
-
-                    {analysis && renderAnalysisCard(evt.id, analysis)}
                   </div>
                 );
               })

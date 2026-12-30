@@ -137,7 +137,15 @@ export default function App() {
   );
   const [selectedCategory, setSelectedCategory] = useState<'All' | MarketCategory>('All');
   const [timeframe, setTimeframe] = useState<Timeframe>('15m');
-  const [activeTab, setActiveTab] = useState<NavTab>('terminal');
+  const [activeTab, setActiveTab] = useState<NavTab>(() => {
+    try {
+      const p = new URLSearchParams(window.location.search).get('tab');
+      if (p === 'admin') return 'admin';
+    } catch {
+      // ignore invalid URL
+    }
+    return 'terminal';
+  });
 
   const [autoAnalyzeEnabled, setAutoAnalyzeEnabled] = useState<boolean>(false);
   const [autoAnalyzeIntervalSec, setAutoAnalyzeIntervalSec] = useState<30 | 60 | 120 | 300>(60);
@@ -2250,12 +2258,145 @@ export default function App() {
     }
   };
 
+  // Jessica AI full multi-engine analysis: scans all open markets (12 strategies), refreshes live candles
+  // on the single best setup, and confirms across ALL configured AI & built-in quant engines.
+  const handleJessicaAnalyzeAll = useCallback(async (): Promise<{
+    summary: string;
+    signal: TradingSignal | null;
+    report: AIAnalysisReport | null;
+  }> => {
+    const cfg = riskRef.current;
+    const scanned = await runMarketWideScan(false);
+    const eligible = scanned.filter((s) => {
+      if (s.direction !== 'BUY' && s.direction !== 'SELL') return false;
+      if (!getMarketSessionStatus(s.category).open) return false;
+      if (s.spreadPips > cfg.maxSpreadPips) return false;
+      if (isSymbolNewsBlocked(s.symbol)) return false;
+      return true;
+    });
+    const best = eligible[0] ?? scanned[0] ?? null;
+    if (!best) {
+      return {
+        summary: 'I scanned the market feed, but no live candles were available right now. Please retry shortly.',
+        signal: null,
+        report: null,
+      };
+    }
+
+    const bestInst = instrumentsRef.current.find((m) => m.symbol === best.symbol);
+    let confirmedSig = best;
+    if (bestInst) {
+      const fresh = await fetchLiveCandles(bestInst.symbol, timeframeRef.current, 160);
+      if (fresh && fresh.candles.length >= 20) {
+        const lastClose = fresh.candles[fresh.candles.length - 1]?.close;
+        if (lastClose && lastClose > 0) livePricesRef.current[bestInst.symbol] = lastClose;
+        const syncedInst: MarketInstrument =
+          lastClose && lastClose > 0 ? { ...bestInst, basePrice: lastClose, priceSource: 'live' } : bestInst;
+        confirmedSig = analyzeMarket(
+          syncedInst,
+          timeframeRef.current,
+          fresh.candles,
+          cfg,
+          bestInst.symbol === selectedSymbolRef.current,
+          bestInst.symbol === selectedSymbolRef.current ? realMtfRef.current : undefined
+        );
+        if (bestInst.symbol === selectedSymbolRef.current) {
+          setCandles(fresh.candles);
+          setCandleSource(fresh.source);
+          candleSourceRef.current = fresh.source;
+        }
+      }
+    }
+
+    setSelectedSymbol(confirmedSig.symbol);
+    setSignal(confirmedSig);
+    const report = await handleRequestAiAnalysis(confirmedSig);
+    const aligned = confirmedSig.strategies.filter((s) => s.signal === confirmedSig.direction).length;
+    const engineCount = report?.consensus?.activeEngines ?? 0;
+    const llmCount = report?.consensus?.liveLlmCount ?? 0;
+    const quantCount = report?.consensus?.quantCount ?? 6;
+    const aiDir = report?.consensus?.direction ?? 'NEUTRAL';
+    const dec = bestInst?.decimals ?? (confirmedSig.entry < 10 ? 5 : 2);
+
+    const summary =
+      confirmedSig.direction === 'BUY' || confirmedSig.direction === 'SELL'
+        ? `Best setup across ${scanned.length} live markets is ${confirmedSig.direction} ${confirmedSig.symbol} (${confirmedSig.timeframe}) at ${confirmedSig.confidence}% confidence (${aligned}/${confirmedSig.strategies.length} strategies aligned). Entry ${confirmedSig.entry.toFixed(dec)}, SL ${confirmedSig.stopLoss.toFixed(dec)}, TP1 ${confirmedSig.tp1.toFixed(dec)}, TP2 ${confirmedSig.tp2.toFixed(dec)}, TP3 ${confirmedSig.tp3.toFixed(dec)}. ${engineCount} engines scored it (${llmCount} live LLM + ${quantCount} quant) with consensus ${aiDir} and verdict ${report?.verdict ?? 'Unavailable'}.`
+        : `Across ${scanned.length} live markets, the top reading is ${confirmedSig.symbol} at ${confirmedSig.confidence}% (${confirmedSig.direction}). No strong directional edge yet — I recommend waiting.`;
+
+    return { summary, signal: confirmedSig, report };
+  }, [fetchLiveCandles, isSymbolNewsBlocked, runMarketWideScan]);
+
+  // Jessica AI guarded direct MT5 trade executor: runs full multi-engine analysis first, enforces all safety guards,
+  // and submits a real MT5 order only when MT5 Bridge is connected and Algo Trading is ON.
+  const handleJessicaExecuteBestMt5 = useCallback(async (): Promise<string> => {
+    const cfg = riskRef.current;
+    if (!dailyLossOverrideRef.current && (killSwitchLockedRef.current || quickSessionLossHitRef.current)) {
+      return 'Blocked: daily or session loss protection limit is active. I will not open any trade while capital protection is locked.';
+    }
+    if (!dailyLossOverrideRef.current && quickConsecutiveLossHitRef.current) {
+      return 'Blocked: max consecutive losses reached. Review your setups before resuming trading.';
+    }
+    if (mt5StatusRef.current?.status !== 'connected' || !mt5StatusRef.current.trade_allowed) {
+      return 'MT5 Bridge is not connected with Algo Trading enabled yet. Open Settings to connect your local Windows MT5 Bridge so I can send real broker orders.';
+    }
+
+    const analysis = await handleJessicaAnalyzeAll();
+    const best = analysis.signal;
+    const report = analysis.report;
+    if (!best || (best.direction !== 'BUY' && best.direction !== 'SELL')) {
+      return `${analysis.summary} No trade was sent to MT5.`;
+    }
+
+    const recoveryActive = consecutiveLossesRef.current > 0;
+    const minConf = recoveryActive
+      ? Math.min(95, (cfg.minAutoConfidence ?? 80) + 5)
+      : Math.max(55, cfg.minAutoConfidence ?? 80);
+
+    if (best.confidence < minConf) {
+      return `Trade skipped for safety: ${best.direction} ${best.symbol} scored ${best.confidence}%, below your ${minConf}% minimum${recoveryActive ? ' (recovery filter active)' : ''}.`;
+    }
+    if (isSymbolNewsBlocked(best.symbol)) {
+      return `Trade skipped for safety: ${best.symbol} is inside a high-impact news blackout window.`;
+    }
+    if (!report) {
+      return `Trade skipped for safety: AI ensemble verification did not return a report for ${best.symbol}.`;
+    }
+    const aiDir = report.consensus?.direction;
+    const aiOpposes = (best.direction === 'BUY' && aiDir === 'SELL') || (best.direction === 'SELL' && aiDir === 'BUY');
+    if (report.verdict === 'Stand Aside' || aiOpposes) {
+      return `Trade skipped for safety: AI ensemble advised ${aiOpposes ? aiDir : 'Stand Aside'} on ${best.symbol}, conflicting with the ${best.direction} technical signal.`;
+    }
+
+    const prevAuto = mt5AutoTradeRef.current;
+    mt5AutoTradeRef.current = true;
+    const opened = openTradeFromSignal(best, best.direction, 'AUTO');
+    mt5AutoTradeRef.current = prevAuto;
+
+    if (!opened) {
+      return `Trade on ${best.symbol} was blocked by your risk, spread, duplicate, or max-open-trades guard. No MT5 order was sent.`;
+    }
+
+    return `Verified and dispatched ${best.direction} ${best.symbol} (${best.confidence}%, ${report.consensus?.activeEngines ?? 0} engines) to MT5 with SL and TP1–TP3${recoveryActive ? ' using 50% recovery sizing' : ''}. Watch the confirmation toast for your broker ticket number.`;
+  }, [handleJessicaAnalyzeAll, isSymbolNewsBlocked, openTradeFromSignal]);
+
   const jessicaTelemetry = {
     activeTab,
     openPositionsCount: openPositions.length,
+    openPositionsSummary: openPositions.slice(0, 6).map((p) => `${p.direction} ${p.symbol} ${p.lots} lots PnL=$${p.pnlUsd.toFixed(2)}`),
     savedStrategiesCount: savedStrategies.length,
     webhookConfigured: Boolean(webhookUrl.trim()),
     serverCapabilities: serverCaps,
+    quantEnginesCount: 6,
+    mt5Connected: mt5Status?.status === 'connected',
+    mt5TradeAllowed: Boolean(mt5Status?.trade_allowed),
+    mt5Broker: mt5Status?.broker ?? null,
+    mt5Balance: mt5Status?.balance ?? null,
+    mt5AutoTradeEnabled,
+    quickRunEnabled,
+    quickProfitMode: riskSettings.quickProfitMode,
+    accountBalance: riskSettings.accountBalance,
+    floatingPnl: Number(floatingPnl.toFixed(2)),
+    drawdownPct: Number(drawdownPct.toFixed(2)),
     symbol: selectedInstrument.symbol,
     timeframe,
     candleSource,
@@ -2268,13 +2409,31 @@ export default function App() {
     tp1: signal?.tp1,
     tp2: signal?.tp2,
     tp3: signal?.tp3,
+    rrTp2: signal?.riskRewardTp2,
+    spreadPips: signal?.spreadPips,
     activeStrategy: activeStrategy?.name ?? '12-Strategy Confluence Engine',
     newsBlocked: isSymbolNewsBlocked(selectedInstrument.symbol),
     dailyKillSwitchHit: killSwitchLocked,
     dailyLossPct: Number(dailyLossPct.toFixed(2)),
     dailyLossLimitPct: riskSettings.dailyLossLimitPct,
     consecutiveLosses: todayConsecutiveLosses,
-    topStrategies: signal?.strategies.slice(0, 6).map((s) => `${s.name}:${s.signal}(${s.score}%)`) ?? [],
+    allStrategies: signal?.strategies.map((s) => `${s.name}:${s.signal}(${s.score}%)`) ?? [],
+    mtfBias: (signal?.mtf ?? realMtfReadings).map((m) => `${m.timeframe}:${m.bias}(${m.strength}%)`),
+    topScannerSetups: scannerResults.slice(0, 5).map((s) => `${s.symbol} ${s.direction} ${s.confidence}% RR1:${s.riskRewardTp2}`),
+    aiEnsembleConsensus: aiReport?.consensus
+      ? {
+          verdict: aiReport.verdict,
+          direction: aiReport.consensus.direction,
+          scorePct: aiReport.consensus.scorePct,
+          activeEngines: aiReport.consensus.activeEngines,
+          liveLlmCount: aiReport.consensus.liveLlmCount,
+          quantCount: aiReport.consensus.quantCount,
+        }
+      : null,
+    upcomingHighImpactNews: economicEvents
+      .filter((e) => e.impact === 'High')
+      .slice(0, 4)
+      .map((e) => `${e.currency} ${e.title} (${e.timeLabel})`),
   };
 
   const currentTfMeta = TIMEFRAMES.find((t) => t.id === timeframe) ?? TIMEFRAMES[5];
@@ -2319,9 +2478,12 @@ export default function App() {
     <div className="min-h-screen bg-[#0B0F17] text-slate-100 flex">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:flex-col lg:w-60 lg:shrink-0 border-r border-slate-800 bg-[#0D1320]">
-        <div className="h-14 px-5 flex items-center border-b border-slate-800">
-          <span className="font-display text-base font-bold tracking-tight text-slate-100 whitespace-nowrap">
+        <div className="h-14 px-5 flex flex-col justify-center border-b border-slate-800">
+          <span className="font-display text-base font-bold tracking-tight text-slate-100 whitespace-nowrap leading-tight">
             AegisQuant Trader
+          </span>
+          <span className="text-[10px] font-medium tracking-wider text-sky-400 whitespace-nowrap leading-tight">
+            designed by MINGO WALKER
           </span>
         </div>
 
@@ -2395,6 +2557,9 @@ export default function App() {
               <span className="truncate">Mingokhoza@gmail.com</span>
             </a>
           </div>
+          <div className="pt-2 border-t border-slate-800/80 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            designed by <span className="text-sky-400">MINGO WALKER</span>
+          </div>
         </div>
       </aside>
 
@@ -2403,9 +2568,14 @@ export default function App() {
         {/* Clean Single-Row Top Header */}
         <header className="sticky top-0 z-30 h-14 px-4 lg:px-6 border-b border-slate-800 bg-[#0D1320]/95 backdrop-blur flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="lg:hidden font-display text-base font-bold text-slate-100 whitespace-nowrap shrink-0">
-              AegisQuant
-            </span>
+            <div className="lg:hidden flex flex-col leading-tight shrink-0">
+              <span className="font-display text-sm font-bold text-slate-100 whitespace-nowrap">
+                AegisQuant
+              </span>
+              <span className="text-[9px] font-medium tracking-wide text-sky-400 whitespace-nowrap">
+                designed by MINGO WALKER
+              </span>
+            </div>
             <span className="hidden lg:inline text-sm font-medium text-slate-400 whitespace-nowrap">
               {navItems.find((n) => n.id === activeTab)?.label}
             </span>
@@ -3269,9 +3439,20 @@ export default function App() {
               }}
               onNewsAnalysisResult={(title, currency, analysis: NewsEventAnalysis) => {
                 const execMode = analysis.risk_controls?.execution_mode;
-                if (analysis.status === 'WAIT_NO_DATA' || execMode === 'BLOCK_TRADES') {
+                const cooldownMin = analysis.risk_controls?.recommended_cooldown_minutes ?? 0;
+                if (analysis.status === 'WAIT_NO_DATA') {
                   addToast(
-                    `News BLOCKED · ${currency || 'MACRO'}`,
+                    cooldownMin > 0
+                      ? `Awaiting Print · ${currency || 'MACRO'} (${cooldownMin}m)`
+                      : `No Print Yet · ${currency || 'MACRO'}`,
+                    `${title}: ${analysis.reason.slice(0, 120)}${analysis.reason.length > 120 ? '…' : ''}`,
+                    'info'
+                  );
+                } else if (execMode === 'BLOCK_TRADES') {
+                  addToast(
+                    cooldownMin > 0
+                      ? `News BLOCKED · ${currency || 'MACRO'} (${cooldownMin}m)`
+                      : `No Trade · ${currency || 'MACRO'}`,
                     `${title}: ${analysis.reason.slice(0, 120)}${analysis.reason.length > 120 ? '…' : ''}`,
                     'info'
                   );
@@ -3367,7 +3548,10 @@ export default function App() {
           )}
 
           {activeTab === 'admin' && isAdmin && (
-            <AdminUsersPanel onNotify={addToast} />
+            <AdminUsersPanel
+              resendConfigured={Boolean(serverCaps.resendConfigured)}
+              onNotify={addToast}
+            />
           )}
         </main>
       </div>
@@ -3513,8 +3697,18 @@ export default function App() {
       </div>
       <JessicaChatDrawer
         telemetry={jessicaTelemetry}
+        mt5Ready={mt5Status?.status === 'connected' && Boolean(mt5Status?.trade_allowed)}
+        quickRunEnabled={quickRunEnabled}
         onNavigate={setActiveTab}
         onOpenSettings={() => setShowSettingsModal(true)}
+        onAnalyzeAll={handleJessicaAnalyzeAll}
+        onExecuteBestMt5={handleJessicaExecuteBestMt5}
+        onStartQuickRun={() => {
+          if (!quickRunRef.current) handleToggleRunQuick();
+        }}
+        onStopQuickRun={() => {
+          if (quickRunRef.current) handleToggleRunQuick();
+        }}
         onNotify={addToast}
       />
       <SettingsModal

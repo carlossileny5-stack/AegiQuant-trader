@@ -357,6 +357,7 @@ export interface NewsEventAnalysis {
   affectedPairs: NewsEventPairBias[];
   engines?: AIEngineOpinion[];
   consensus?: EnsembleConsensus;
+  strict_report?: string;
   analyzedAt: string;
 }
 
@@ -414,6 +415,7 @@ export interface ServerCapabilities {
   qwenConfigured?: boolean;
   xaiConfigured?: boolean;
   hfConfigured?: boolean;
+  resendConfigured?: boolean;
 }
 
 export interface VisionTradePlan {
@@ -479,8 +481,10 @@ export interface BinarySignalResult {
 }
 
 export interface JessicaSuggestedAction {
-  type: 'NAVIGATE' | 'OPEN_SETTINGS' | 'NONE';
+  type: 'NAVIGATE' | 'OPEN_SETTINGS' | 'ANALYZE_ALL' | 'EXECUTE_BEST_MT5' | 'RUN_QUICK_MT5' | 'STOP_QUICK' | 'NONE';
   tab?: NavTab;
+  symbol?: string;
+  direction?: 'BUY' | 'SELL';
   label?: string;
 }
 
@@ -490,6 +494,7 @@ export interface JessicaChatMessage {
   text: string;
   stance?: 'ENTER' | 'WAIT' | 'STOP_TRADING';
   confidence?: number;
+  enginesSummary?: string;
   suggestedAction?: JessicaSuggestedAction;
   timestamp: string;
 }

@@ -225,7 +225,7 @@ function computeEnsembleConsensus(engines) {
 var __filename = fileURLToPath(import.meta.url);
 var __dirname = path.dirname(__filename);
 var PORT = Number(process.env.PORT) || 3e3;
-var isProd = process.env.NODE_ENV === "production";
+var isProd = process.env.NODE_ENV === "production" || path.basename(__filename) === "server.js";
 var ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   httpOptions: { headers: { "User-Agent": "aistudio-build" } }
@@ -2255,74 +2255,140 @@ app.post("/api/ai/jessica-chat", async (req, res) => {
     text: cleanText(m.text, 500)
   })) : [];
   const telemetry = req.body?.telemetry && typeof req.body.telemetry === "object" ? req.body.telemetry : {};
-  const systemPrompt = 'You are Jessica AI, the calm, knowledgeable voice & chat copilot inside AegisQuant Trader. You assist the trader with EVERYTHING about the platform \u2014 live chart setups, SMC analysis, risk guards, binary expiry, screenshot vision, strategy building, backtesting, webhooks, and where to configure server API keys (AI Studio > Settings > Secrets; never ask the user to paste keys into chat or the browser UI). Known platform tabs you can guide or navigate the user to: terminal (Jessica AI Chart: live 12-strategy SMC chart, TradingView split sync, Auto-Analyze, Copy MT5 Order, Send Webhook), vision (Jessica Vision: upload or Ctrl+V paste TradingView, MT4/MT5, Exnova, Olymp Trade, Pocket Option, or OTC chart screenshots), builder (Prompt Trading: plain-English strategy compiler generating Rule Graph, MQL5 EA, and Pine Script v5), binary (Binary 1s-1h Scanner: deterministic short-expiry signals with suggested expiry durations; honest about closed OTC feeds needing Vision screenshots), scanner (Market Scanner: scans all pairs across categories ranked by confidence), positions (Positions & Trade History: open trades, Break-Even, trailing SL, CSV export), risk (PropPass Risk: account balance, risk %, daily loss kill-switch, drawdown limits), news (News Guard: high-impact economic calendar blackout & 13-engine macro briefing), backtest (Backtest Studio: deterministic bar-by-bar simulator up to 500 bars with spread & commission), or OPEN_SETTINGS (Settings modal: read-only server API key status, optional HTTPS webhook URL test, and PropPass limits). Speak concisely and naturally (2\u20134 crisp sentences ideal for voice playback). ALWAYS respect live risk guards: if dailyKillSwitchHit is true or newsBlocked is true, you MUST return stance: "STOP_TRADING" when discussing taking a trade and advise pausing. If confidence is below minConfidence or higher/lower timeframes conflict, return stance: "WAIT". Only return stance: "ENTER" when alignment, risk-to-reward, news guard, and daily loss guard all pass. Never promise profits. Include suggestedAction whenever opening a relevant tab or Settings would help the user (otherwise type: "NONE").';
+  const tRec = telemetry;
+  const systemPrompt = 'You are Jessica AI, the calm, institutional-grade voice & chat trading copilot inside AegisQuant Trader. You analyze EVERYTHING across the platform: ALL 12 technical strategies, multi-timeframe alignment (1W\u20131m), top live market scanner setups, live news risk & blackout windows, account balance ($1 min), risk/drawdown/consecutive-loss guards, active AI & quant engines, and live Windows MT5 Bridge execution status. You can guide the user or propose real executable actions via suggestedAction: - ANALYZE_ALL: runs a full live scan across all open markets, all 12 strategies, and all active AI & quant engines to find the single best signal. - EXECUTE_BEST_MT5: after running all strategies and engines, places the single best confirmed trade directly on the connected MT5 account (only when MT5 is connected, Algo Trading is ON, and risk/news guards pass; the UI will always show a clear confirmation button before sending any real broker order). - RUN_QUICK_MT5: starts the continuous Quick Money auto-scanner & guarded MT5 executor. - STOP_QUICK: stops the Quick Money auto-scanner immediately. - NAVIGATE: opens terminal, vision, builder, binary, scanner, positions, risk, news, or backtest. - OPEN_SETTINGS: opens Settings (MT5 Bridge connection, read-only API status, PropPass risk limits, webhook). NEVER promise guaranteed profits, NEVER invent live prices/tickets/balances, and NEVER ask the user to paste API keys into chat. Speak naturally and concisely (2\u20134 crisp sentences ideal for voice playback). ALWAYS respect live risk guards: if dailyKillSwitchHit is true or newsBlocked is true, you MUST return stance: "STOP_TRADING" when discussing opening a trade and NEVER suggest EXECUTE_BEST_MT5 or RUN_QUICK_MT5. If MT5 is NOT connected and the user asks to execute on MT5, clearly tell them MT5 Bridge is disconnected and suggest OPEN_SETTINGS. If confidence is below minConfidence or higher/lower timeframes conflict, return stance: "WAIT". Only return stance: "ENTER" when alignment, risk-to-reward, news guard, and daily loss guard all pass.';
   const conversationReplay = history.map((h) => `${h.role === "assistant" ? "Jessica" : "Trader"}: ${h.text}`).join("\n");
-  const inputPrompt = `Live Workspace Telemetry:
-${JSON.stringify(telemetry).slice(0, 4e3)}
+  const inputPrompt = `Full Live Workspace Telemetry:
+${JSON.stringify(telemetry).slice(0, 7500)}
 
 ` + (conversationReplay ? `Recent Chat:
 ${conversationReplay}
 
 ` : "") + `Trader says: "${message}"
 Return strict JSON matching the schema.`;
+  const peerPrompt = `Trader asked: "${message}". Live snapshot: symbol=${String(tRec.symbol ?? "N/A")} tf=${String(tRec.timeframe ?? "N/A")} dir=${String(tRec.signalDirection ?? "NEUTRAL")} conf=${String(tRec.confidence ?? 0)}% mt5Connected=${String(tRec.mt5Connected ?? false)} newsBlocked=${String(tRec.newsBlocked ?? false)} killSwitch=${String(tRec.dailyKillSwitchHit ?? false)}. Reply starting with BUY, SELL, or WAIT followed by one concise sentence on trade quality and risk.`;
   const ALLOWED_TABS = /* @__PURE__ */ new Set(["terminal", "vision", "builder", "binary", "scanner", "positions", "risk", "news", "backtest"]);
+  const ALLOWED_ACTIONS = /* @__PURE__ */ new Set([
+    "NAVIGATE",
+    "OPEN_SETTINGS",
+    "ANALYZE_ALL",
+    "EXECUTE_BEST_MT5",
+    "RUN_QUICK_MT5",
+    "STOP_QUICK",
+    "NONE"
+  ]);
   try {
-    const interaction = await ai.interactions.create({
-      model: "gemini-helium",
-      system_instruction: systemPrompt,
-      generation_config: { thinking_level: "low" },
-      input: inputPrompt,
-      store: false,
-      response_format: {
-        type: "text",
-        mime_type: "application/json",
-        schema: {
-          type: "object",
-          properties: {
-            reply: { type: "string" },
-            stance: { type: "string", enum: ["ENTER", "WAIT", "STOP_TRADING"] },
-            confidence: { type: "number" },
-            suggestedAction: {
-              type: "object",
-              properties: {
-                type: { type: "string", enum: ["NAVIGATE", "OPEN_SETTINGS", "NONE"] },
-                tab: {
-                  type: "string",
-                  enum: ["terminal", "vision", "builder", "binary", "scanner", "positions", "risk", "news", "backtest"]
+    const [interaction, optionalLlms] = await Promise.all([
+      ai.interactions.create({
+        model: "gemini-helium",
+        system_instruction: systemPrompt,
+        generation_config: { thinking_level: "low" },
+        input: inputPrompt,
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              reply: { type: "string" },
+              stance: { type: "string", enum: ["ENTER", "WAIT", "STOP_TRADING"] },
+              confidence: { type: "number" },
+              suggestedAction: {
+                type: "object",
+                properties: {
+                  type: {
+                    type: "string",
+                    enum: ["NAVIGATE", "OPEN_SETTINGS", "ANALYZE_ALL", "EXECUTE_BEST_MT5", "RUN_QUICK_MT5", "STOP_QUICK", "NONE"]
+                  },
+                  tab: {
+                    type: "string",
+                    enum: ["terminal", "vision", "builder", "binary", "scanner", "positions", "risk", "news", "backtest"]
+                  },
+                  symbol: { type: "string" },
+                  direction: { type: "string", enum: ["BUY", "SELL"] },
+                  label: { type: "string" }
                 },
-                label: { type: "string" }
-              },
-              required: ["type"]
-            }
-          },
-          required: ["reply", "stance"]
+                required: ["type"]
+              }
+            },
+            required: ["reply", "stance"]
+          }
         }
-      }
-    });
+      }),
+      runOptionalCloudLlms(systemPrompt, peerPrompt)
+    ]);
     const raw = interaction.output_text?.trim();
     if (!raw) {
       res.status(502).json({ error: "Jessica returned an empty response." });
       return;
     }
     const parsed = safeJsonObject(raw);
-    const tRec = telemetry;
     let stance = parsed.stance === "ENTER" || parsed.stance === "STOP_TRADING" ? parsed.stance : "WAIT";
-    if (tRec.dailyKillSwitchHit === true || tRec.newsBlocked === true) {
+    const hardBlocked = tRec.dailyKillSwitchHit === true || tRec.newsBlocked === true;
+    if (hardBlocked) {
       stance = "STOP_TRADING";
     }
+    const geminiVote = {
+      id: "gemini",
+      engine: "Google Gemini",
+      group: "llm",
+      mode: "live_api",
+      role: "Primary Voice & Copilot LLM",
+      status: "completed",
+      verdict: stance,
+      direction: stance === "ENTER" && (tRec.signalDirection === "BUY" || tRec.signalDirection === "SELL") ? tRec.signalDirection : "NEUTRAL",
+      summary: cleanText(parsed.reply, 200)
+    };
+    const allVotes = [optionalLlms[0], geminiVote, ...optionalLlms.slice(1)];
+    const activeLlms = allVotes.filter((v) => v.status === "completed");
+    const erroredLlms = allVotes.filter((v) => v.status === "error").length;
+    const quantCount = Number(tRec.quantEnginesCount) || 6;
+    const strategiesCount = Array.isArray(tRec.allStrategies) ? tRec.allStrategies.length : 12;
+    const enginesSummary = `${activeLlms.length} live LLM(s) + ${quantCount} quant + ${strategiesCount} strategies${erroredLlms > 0 ? ` (${erroredLlms} optional key offline)` : ""}`;
     let suggestedAction;
     if (parsed.suggestedAction && typeof parsed.suggestedAction === "object") {
       const sa = parsed.suggestedAction;
-      if (sa.type === "OPEN_SETTINGS") {
+      const rawType = typeof sa.type === "string" && ALLOWED_ACTIONS.has(sa.type) ? sa.type : "NONE";
+      if (rawType === "OPEN_SETTINGS") {
         suggestedAction = {
           type: "OPEN_SETTINGS",
-          label: cleanText(sa.label, 36) || "Open Settings"
+          label: cleanText(sa.label, 38) || "Open MT5 & Settings"
         };
-      } else if (sa.type === "NAVIGATE" && typeof sa.tab === "string" && ALLOWED_TABS.has(sa.tab)) {
+      } else if (rawType === "NAVIGATE" && typeof sa.tab === "string" && ALLOWED_TABS.has(sa.tab)) {
         suggestedAction = {
           type: "NAVIGATE",
           tab: sa.tab,
-          label: cleanText(sa.label, 36) || `Open ${sa.tab}`
+          label: cleanText(sa.label, 38) || `Open ${sa.tab}`
+        };
+      } else if (rawType === "ANALYZE_ALL") {
+        suggestedAction = {
+          type: "ANALYZE_ALL",
+          label: cleanText(sa.label, 42) || "Analyze All Markets & Engines"
+        };
+      } else if (rawType === "STOP_QUICK") {
+        suggestedAction = {
+          type: "STOP_QUICK",
+          label: cleanText(sa.label, 38) || "Stop Quick Bot"
+        };
+      } else if (rawType === "EXECUTE_BEST_MT5" && !hardBlocked) {
+        if (tRec.mt5Connected === true && tRec.mt5TradeAllowed === true) {
+          suggestedAction = {
+            type: "EXECUTE_BEST_MT5",
+            symbol: typeof sa.symbol === "string" ? cleanText(sa.symbol, 20) : void 0,
+            direction: sa.direction === "BUY" || sa.direction === "SELL" ? sa.direction : void 0,
+            label: cleanText(sa.label, 42) || "Confirm & Execute Best on MT5"
+          };
+        } else {
+          suggestedAction = {
+            type: "OPEN_SETTINGS",
+            label: "Connect MT5 Bridge"
+          };
+        }
+      } else if (rawType === "RUN_QUICK_MT5" && !hardBlocked) {
+        suggestedAction = {
+          type: "RUN_QUICK_MT5",
+          label: cleanText(sa.label, 42) || (tRec.mt5Connected === true && tRec.mt5TradeAllowed === true ? "Start Quick Bot (MT5 Live)" : "Start Quick Bot (Paper)")
         };
       }
     }
@@ -2330,6 +2396,8 @@ Return strict JSON matching the schema.`;
       reply: cleanText(parsed.reply, 1200) || "Standing by \u2014 review your chart and risk rules.",
       stance,
       confidence: Number.isFinite(Number(parsed.confidence)) ? Math.max(0, Math.min(100, Math.round(Number(parsed.confidence)))) : void 0,
+      enginesSummary,
+      engines: allVotes,
       suggestedAction
     });
   } catch (err) {
