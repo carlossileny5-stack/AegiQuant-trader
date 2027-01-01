@@ -84,7 +84,7 @@ export const JessicaChatDrawer: React.FC<JessicaChatDrawerProps> = ({
     {
       id: 'welcome',
       role: 'assistant',
-      text: 'Hi! I am Jessica AI — your voice and chat trading copilot. I scan all live markets using all 12 strategies and every active AI and quant engine. Ask me to analyze everything, check risk guards, start Quick Money mode, or prepare a confirmed MT5 order when your bridge is connected.',
+      text: 'Jessica AI online. I monitor your live 12-Engine Institutional Processor, 1H Entry signals, Market Regime metrics (ER, Z-Score, ATR, wick flow), multi-timeframe bias, live economic calendar prints, and risk/MT5 guards. Ask for a structured trade review, full market scan, or risk check anytime.',
       stance: 'WAIT',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     },

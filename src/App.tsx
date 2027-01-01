@@ -60,6 +60,8 @@ import { getMarketSessionStatus, isMarketOpen } from './engine/marketHours';
 import { analyzeMarket, calculateLotSize } from './engine/strategyEngine';
 import { TradingChart } from './components/TradingChart';
 import { SignalCard } from './components/SignalCard';
+import { TwelveEngineCard } from './components/TwelveEngineCard';
+import { computeAtr14, isTwelveEngineAbort, runTwelveEngineProcessor } from './engine/twelveEngineProcessor';
 import { TradeTable } from './components/TradeTable';
 import { RiskPanel } from './components/RiskPanel';
 import { NewsCalendar } from './components/NewsCalendar';
@@ -2494,6 +2496,43 @@ export default function App() {
     return `Verified and dispatched ${best.direction} ${best.symbol} (${best.confidence}%, ${report.consensus?.activeEngines ?? 0} engines) to MT5 with SL and TP1–TP3${recoveryActive ? ' using 50% recovery sizing' : ''}. Watch the confirmation toast for your broker ticket number.`;
   }, [handleJessicaAnalyzeAll, isSymbolNewsBlocked, openTradeFromSignal]);
 
+  const twelveEngineSummary = (() => {
+    const lastBar = candles.length > 0 ? candles[candles.length - 1] : null;
+    const htf4h = realMtfReadings.find((r) => r.timeframe === '4H');
+    const htf1d = realMtfReadings.find((r) => r.timeframe === '1D');
+    const res = runTwelveEngineProcessor({
+      asset: selectedInstrument.symbol,
+      timeframe,
+      timestamp: lastBar && Number.isFinite(lastBar.time) ? new Date(lastBar.time).toISOString() : null,
+      current_price: lastBar?.close ?? null,
+      atr_14: computeAtr14(candles),
+      spread: selectedInstrument.typicalSpreadPips * selectedInstrument.pipSize,
+      htf_trend: htf4h?.bias ?? htf1d?.bias ?? null,
+      candles,
+      mtfReadings: realMtfReadings,
+      economicEvents,
+      decimals: selectedInstrument.decimals,
+    });
+    if (isTwelveEngineAbort(res)) {
+      return { status: res.status, missing_fields: res.missing_fields };
+    }
+    const failed = Object.entries(res.twelve_engine_report)
+      .filter(([, v]) => v.startsWith('FAIL'))
+      .map(([k]) => k);
+    return {
+      action: res.signal_header.action,
+      engines_passed: res.signal_header.engines_passed,
+      confidence_score: res.signal_header.confidence_score,
+      trade_mode_allowed: res.signal_header.trade_mode_allowed,
+      stop_loss: res.clear_levels.stop_loss,
+      tp1: res.clear_levels.tp1,
+      tp2: res.clear_levels.tp2,
+      tp3: res.clear_levels.tp3,
+      news_alert: res.news_alert,
+      failed_engines: failed,
+    };
+  })();
+
   const jessicaTelemetry = {
     activeTab,
     openPositionsCount: openPositions.length,
@@ -2501,7 +2540,7 @@ export default function App() {
     savedStrategiesCount: savedStrategies.length,
     webhookConfigured: Boolean(webhookUrl.trim()),
     serverCapabilities: serverCaps,
-    quantEnginesCount: 6,
+    quantEnginesCount: 10,
     mt5Connected: mt5Status?.status === 'connected',
     mt5TradeAllowed: Boolean(mt5Status?.trade_allowed),
     mt5Broker: mt5Status?.broker ?? null,
@@ -2526,6 +2565,18 @@ export default function App() {
     tp3: signal?.tp3,
     rrTp2: signal?.riskRewardTp2,
     spreadPips: signal?.spreadPips,
+    h1EntrySignal: h1Signal
+      ? {
+          direction: h1Signal.direction,
+          confidence: h1Signal.confidence,
+          entry: h1Signal.entry,
+          stopLoss: h1Signal.stopLoss,
+          tp1: h1Signal.tp1,
+          tp2: h1Signal.tp2,
+        }
+      : null,
+    twelveEngineSummary,
+    marketRegime: aiReport?.marketRegime ?? null,
     activeStrategy: activeStrategy?.name ?? '12-Strategy Confluence Engine',
     newsBlocked: isSymbolNewsBlocked(selectedInstrument.symbol),
     dailyKillSwitchHit: killSwitchLocked,
@@ -2546,9 +2597,14 @@ export default function App() {
         }
       : null,
     upcomingHighImpactNews: economicEvents
-      .filter((e) => e.impact === 'High')
+      .filter((e) => e.impact === 'High' && typeof e.minutesFromNow === 'number' && e.minutesFromNow >= -15)
+      .sort((a, b) => a.minutesFromNow - b.minutesFromNow)
       .slice(0, 4)
       .map((e) => `${e.currency} ${e.title} (${e.timeLabel})`),
+    recentActualReleases: economicEvents
+      .filter((e) => Boolean(e.actual) && e.impact !== 'Low')
+      .slice(-4)
+      .map((e) => `${e.currency} ${e.title}: Actual ${e.actual} vs Fcst ${e.forecast}`),
   };
 
   const currentTfMeta = TIMEFRAMES.find((t) => t.id === timeframe) ?? TIMEFRAMES[5];
@@ -3330,7 +3386,7 @@ export default function App() {
                 </div>
 
                 {/* Right Signal Panel */}
-                <div id="signal-analysis-card" className="xl:col-span-4 min-w-0 scroll-mt-4">
+                <div id="signal-analysis-card" className="xl:col-span-4 min-w-0 scroll-mt-4 space-y-4">
                   <SignalCard
                     signal={signal}
                     instrument={selectedInstrument}
@@ -3375,6 +3431,13 @@ export default function App() {
                     h1Signal={h1Signal}
                     h1Loading={h1SignalLoading}
                     onSwitchTo1h={() => setTimeframe('1H')}
+                  />
+                  <TwelveEngineCard
+                    instrument={selectedInstrument}
+                    timeframe={timeframe}
+                    candles={candles}
+                    mtfReadings={realMtfReadings}
+                    economicEvents={economicEvents}
                   />
                 </div>
               </div>
