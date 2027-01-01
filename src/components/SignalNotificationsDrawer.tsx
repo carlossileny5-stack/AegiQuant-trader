@@ -260,6 +260,21 @@ export const SignalNotificationsDrawer: React.FC<SignalNotificationsDrawerProps>
                 {webhookConfigured ? (settings.autoWebhook ? 'ON' : 'OFF') : 'N/A'}
               </span>
             </button>
+
+            <button
+              onClick={() =>
+                onChangeSettings({ ...settings, watch1hEntry: !settings.watch1hEntry })
+              }
+              title="Automatically check real 1H candles and send 1H entry signals even while viewing another timeframe"
+              className={`col-span-2 flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-[11px] font-medium transition-colors ${
+                settings.watch1hEntry
+                  ? 'border-indigo-500/45 bg-indigo-500/12 text-indigo-200'
+                  : 'border-slate-800 bg-[#111827] text-slate-400'
+              }`}
+            >
+              <span>1H Entry Signals (All Timeframes)</span>
+              <span className="font-semibold">{settings.watch1hEntry ? 'ON' : 'OFF'}</span>
+            </button>
           </div>
 
           {/* Filters */}
@@ -364,7 +379,8 @@ export const SignalNotificationsDrawer: React.FC<SignalNotificationsDrawerProps>
               <div className="text-xs font-semibold text-slate-300">No signal alerts yet</div>
               <p className="text-[11px] text-slate-500 leading-relaxed">
                 Alerts appear automatically whenever <strong>Analyze Chart</strong>,{' '}
-                <strong>Auto-Analyze</strong>, or the <strong>Market Scanner</strong> finds a real BUY/SELL setup at or above{' '}
+                <strong>Auto-Analyze</strong>, <strong>1H Entry</strong>, or the{' '}
+                <strong>Market Scanner</strong> finds a real BUY/SELL setup at or above{' '}
                 {settings.minConfidence}% confidence.
               </p>
             </div>

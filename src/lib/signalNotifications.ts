@@ -12,6 +12,7 @@ export const DEFAULT_NOTIFICATION_SETTINGS: SignalNotificationSettings = {
   notifyDirections: 'BOTH',
   cooldownMinutes: 15,
   watchScanner: true,
+  watch1hEntry: true,
   autoWebhook: false,
 };
 
@@ -46,6 +47,10 @@ export function loadNotificationSettings(): SignalNotificationSettings {
         typeof parsed.watchScanner === 'boolean'
           ? parsed.watchScanner
           : DEFAULT_NOTIFICATION_SETTINGS.watchScanner,
+      watch1hEntry:
+        typeof parsed.watch1hEntry === 'boolean'
+          ? parsed.watch1hEntry
+          : DEFAULT_NOTIFICATION_SETTINGS.watch1hEntry,
       autoWebhook:
         typeof parsed.autoWebhook === 'boolean'
           ? parsed.autoWebhook

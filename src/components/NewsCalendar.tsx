@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -21,6 +21,36 @@ import type {
   NewsEventAnalysis,
   TrustedHeadline,
 } from '../types/trading';
+
+interface NewsPreReleaseOutlook {
+  eventId: string;
+  title: string;
+  currency: string;
+  impact: 'High' | 'Medium' | 'Low';
+  forecast: string;
+  previous: string;
+  event_time_utc?: string;
+  status: 'PRE_RELEASE_OUTLOOK';
+  headline_summary: string;
+  bias_if_beat: string;
+  bias_if_miss: string;
+  in_line_bias: string;
+  volatility_expectation: 'High' | 'Moderate' | 'Low';
+  affected_symbols: string[];
+  risk_warning: string;
+  generatedAt: string;
+}
+
+function isEventReleasedNow(evt: EconomicEvent): boolean {
+  if (evt.actual && evt.actual.trim() !== '' && evt.actual.trim() !== '—' && evt.actual.trim().toLowerCase() !== 'pending') {
+    return true;
+  }
+  if (evt.event_time_utc) {
+    const ts = Date.parse(evt.event_time_utc);
+    if (Number.isFinite(ts) && Date.now() >= ts) return true;
+  }
+  return Boolean(evt.released);
+}
 
 interface NewsCalendarProps {
   events: EconomicEvent[];
@@ -137,6 +167,130 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
   const [analyzingId, setAnalyzingId] = useState<string | null>(null);
   const [itemErrors, setItemErrors] = useState<Record<string, string>>({});
 
+  // Pre-release conditional scenario outlooks ("News Predict") — automatically cleared once event releases!
+  const [preReleaseOutlooks, setPreReleaseOutlooks] = useState<Record<string, NewsPreReleaseOutlook>>({});
+  const [predictingId, setPredictingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPreReleaseOutlooks((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const evtId of Object.keys(next)) {
+        const matched = events.find((e) => e.id === evtId);
+        const outlookTs = next[evtId].event_time_utc ? Date.parse(next[evtId].event_time_utc!) : NaN;
+        const expiredByClock = Number.isFinite(outlookTs) && Date.now() >= outlookTs;
+        if ((matched && isEventReleasedNow(matched)) || expiredByClock) {
+          delete next[evtId];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [events]);
+
+  const newsIqUsdEvents = useMemo(() => {
+    return events.filter(
+      (e) =>
+        e.currency === 'USD' &&
+        (e.impact === 'High' || e.impact === 'Medium') &&
+        !/bank holiday/i.test(e.title)
+    );
+  }, [events]);
+
+  const publishedNewsIqOutlooks = useMemo(() => {
+    return headlines
+      .filter((h) => (h.currencies ?? []).includes('USD') || /fed|fomc|cpi|nfp|payroll|gdp|rate|usd|dollar|gold|inflation/i.test(h.title))
+      .slice(0, 6);
+  }, [headlines]);
+
+  const activePreReleaseList = useMemo(() => {
+    return Object.values(preReleaseOutlooks).sort((a, b) => b.generatedAt.localeCompare(a.generatedAt));
+  }, [preReleaseOutlooks]);
+
+  const predictCalendarEvent = async (evt: EconomicEvent) => {
+    if (isEventReleasedNow(evt)) {
+      setPreReleaseOutlooks((prev) => {
+        if (!(evt.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[evt.id];
+        return next;
+      });
+      setItemErrors((prev) => ({
+        ...prev,
+        [evt.id]: 'Event already released — pre-release outlook cleared automatically. Use Enter Actual or Analyze Live.',
+      }));
+      return;
+    }
+    setPredictingId(evt.id);
+    setItemErrors((prev) => {
+      const next = { ...prev };
+      delete next[evt.id];
+      return next;
+    });
+    try {
+      const res = await fetch('/api/ai/predict-news-outlook', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event: evt }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Unable to generate pre-release outlook.');
+      if (data.cleared) {
+        setPreReleaseOutlooks((prev) => {
+          const next = { ...prev };
+          delete next[evt.id];
+          return next;
+        });
+        setItemErrors((prev) => ({
+          ...prev,
+          [evt.id]: data.reason || 'Event already released — pre-release outlook cleared.',
+        }));
+      } else if (data.outlook) {
+        setPreReleaseOutlooks((prev) => ({
+          ...prev,
+          [evt.id]: data.outlook as NewsPreReleaseOutlook,
+        }));
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Unable to generate pre-release outlook right now.';
+      setItemErrors((prev) => ({ ...prev, [evt.id]: msg }));
+    } finally {
+      setPredictingId((cur) => (cur === evt.id ? null : cur));
+    }
+  };
+
+  const renderPreReleaseCard = (outlook: NewsPreReleaseOutlook) => (
+    <div className="rounded-xl border border-indigo-500/35 bg-indigo-500/5 p-3.5 space-y-2.5 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/35 text-indigo-200 text-[10px] font-bold">
+          <Sparkles className="w-3 h-3" />
+          PRE-RELEASE SCENARIO OUTLOOK — AUTO-CLEARS ON RELEASE
+        </span>
+        <span className="text-[10px] font-mono text-slate-400">
+          Vol: {outlook.volatility_expectation} · NOT AN ACTUAL PRINT
+        </span>
+      </div>
+      <p className="text-slate-200 leading-relaxed">{outlook.headline_summary}</p>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px]">
+        <div className="rounded-lg bg-[#0D1320] border border-emerald-500/25 p-2.5">
+          <div className="font-semibold text-emerald-300 mb-0.5">IF Actual Beats Forecast</div>
+          <div className="text-slate-300">{outlook.bias_if_beat}</div>
+        </div>
+        <div className="rounded-lg bg-[#0D1320] border border-rose-500/25 p-2.5">
+          <div className="font-semibold text-rose-300 mb-0.5">IF Actual Misses Forecast</div>
+          <div className="text-slate-300">{outlook.bias_if_miss}</div>
+        </div>
+        <div className="rounded-lg bg-[#0D1320] border border-slate-700 p-2.5">
+          <div className="font-semibold text-slate-200 mb-0.5">IF In-Line</div>
+          <div className="text-slate-300">{outlook.in_line_bias}</div>
+        </div>
+      </div>
+      <div className="text-[11px] text-amber-200/90">
+        <strong>Risk Note:</strong> {outlook.risk_warning}
+      </div>
+    </div>
+  );
+
   // Manual live release analyzer state (zero fake live data)
   const [showManualAnalyzer, setShowManualAnalyzer] = useState(false);
   const [manualTitle, setManualTitle] = useState('');
@@ -165,6 +319,26 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
     setManualPrice('2645.50');
     setManualSeconds('45');
     setManualError(null);
+  };
+
+  const prefillManualFromEvent = (evt: EconomicEvent) => {
+    setManualTitle(evt.title);
+    setManualCurrency(evt.currency || 'USD');
+    setManualActual(evt.actual && evt.actual !== '—' ? evt.actual : '');
+    setManualForecast(evt.forecast && evt.forecast !== '—' ? evt.forecast : '');
+    setManualPrevious(evt.previous && evt.previous !== '—' ? evt.previous : '');
+    setManualRevision(evt.revisionNote || '');
+    setManualSecondary('');
+    setManualAsset(evt.affectedSymbols?.[0] || (evt.currency === 'USD' ? 'XAU/USD' : `${evt.currency}/USD`));
+    setManualPrice('');
+    setManualSeconds(
+      typeof evt.seconds_since_release === 'number' && evt.seconds_since_release >= 0
+        ? String(evt.seconds_since_release)
+        : ''
+    );
+    setManualError(null);
+    setShowManualAnalyzer(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const analyzeManualRelease = async () => {
@@ -668,11 +842,15 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
   const isRefreshingAny = refreshingCalendar || refreshingHeadlines;
 
   const sourceBadge =
-    calendarSource === 'forexfactory_live'
-      ? { label: 'Live Calendar', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' }
-      : calendarSource === 'forexfactory_cached'
-        ? { label: 'Cached Calendar', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' }
-        : { label: 'Calendar Unavailable', cls: 'bg-slate-800 text-slate-400 border-slate-700' };
+    calendarSource === 'biquote_live'
+      ? { label: 'Live Calendar (Actuals)', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' }
+      : calendarSource === 'biquote_cached'
+        ? { label: 'Cached Calendar (Actuals)', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' }
+        : calendarSource === 'forexfactory_live'
+          ? { label: 'Live Calendar (Schedule)', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/35' }
+          : calendarSource === 'forexfactory_cached'
+            ? { label: 'Cached Calendar', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' }
+            : { label: 'Calendar Unavailable', cls: 'bg-slate-800 text-slate-400 border-slate-700' };
 
   return (
     <div className="space-y-5">
@@ -693,7 +871,7 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
             )}
           </div>
           <p className="mt-1 text-sm text-slate-400 max-w-2xl">
-            Zero-hallucination macro engine powered by official central bank feeds, Forex Factory releases, live quotes, and every configured AI engine. Missing Actual prints strictly return <strong className="text-slate-200">WAIT_NO_DATA</strong>.
+            Zero-hallucination macro engine powered by live economic releases with real Actual prints, official central bank feeds, live quotes, and every configured AI engine. Unreleased future events strictly return <strong className="text-slate-200">WAIT_NO_DATA</strong>.
           </p>
         </div>
 
@@ -1017,6 +1195,164 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
         </div>
       )}
 
+      {/* NewsIQ Calendar: Scheduled High- & Medium-Impact USD + Published NewsIQ Outlooks */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="rounded-xl border border-indigo-500/30 bg-[#111827] overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-800 bg-[#0D1320] flex items-center justify-between gap-2">
+            <div className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+              <CalendarClock className="w-4 h-4 text-indigo-400" />
+              <span>NewsIQ Calendar — High &amp; Medium USD ({newsIqUsdEvents.length})</span>
+            </div>
+            <span className="text-[10px] font-semibold text-indigo-300">Auto-clears predict on release</span>
+          </div>
+          <div className="divide-y divide-slate-800/80 max-h-96 overflow-y-auto">
+            {newsIqUsdEvents.length === 0 ? (
+              <div className="p-5 text-xs text-slate-400 text-center">
+                No High- or Medium-impact USD releases remain on this week&apos;s live calendar.
+              </div>
+            ) : (
+              newsIqUsdEvents.map((evt) => {
+                const released = isEventReleasedNow(evt);
+                const hasActual = Boolean(evt.actual && evt.actual.trim() !== '' && evt.actual.trim() !== '—');
+                const dtInfo = formatExactDayTime(evt.event_time_utc);
+                const outlook = preReleaseOutlooks[evt.id];
+                const analysis = analyses[evt.id];
+                const isAnalyzing = analyzingId === evt.id;
+                const isPredicting = predictingId === evt.id;
+                return (
+                  <div key={`iq-${evt.id}`} className="p-3.5 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                              evt.impact === 'High'
+                                ? 'bg-rose-500/15 text-rose-300 border-rose-500/35'
+                                : 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                            }`}
+                          >
+                            {evt.impact} USD
+                          </span>
+                          <span className="text-[11px] font-mono text-sky-300">
+                            {dtInfo.dayLabel} · {dtInfo.localTime}
+                          </span>
+                          {hasActual && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-200 border border-sky-500/30 text-[10px] font-semibold">
+                              Actual Published
+                            </span>
+                          )}
+                          {released && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold">
+                              Released (Predict Cleared)
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-semibold text-slate-100">{evt.title}</div>
+                        <div className="text-[11px] font-mono text-slate-400">
+                          Actual: <strong className={hasActual ? 'text-sky-300' : 'text-slate-500'}>{hasActual ? evt.actual : 'N/A'}</strong> · Forecast: <strong className="text-slate-200">{evt.forecast}</strong> · Previous: <strong className="text-slate-300">{evt.previous}</strong>
+                          {evt.revisionNote && (
+                            <span className="text-amber-300"> ({evt.revisionNote})</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {!released && (
+                          <button
+                            onClick={() => void predictCalendarEvent(evt)}
+                            disabled={isPredicting}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-[11px] font-semibold whitespace-nowrap"
+                          >
+                            {isPredicting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                            {outlook ? 'Re-Predict' : 'Predict'}
+                          </button>
+                        )}
+                        {!hasActual && (
+                          <button
+                            onClick={() => prefillManualFromEvent(evt)}
+                            className="px-2 py-1 rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 text-[11px] font-semibold whitespace-nowrap"
+                          >
+                            Enter Actual
+                          </button>
+                        )}
+                        <button
+                          onClick={() => void analyzeCalendarEvent(evt)}
+                          disabled={isAnalyzing}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#26a69a] hover:bg-[#2bbbad] disabled:opacity-60 text-white text-[11px] font-semibold whitespace-nowrap"
+                        >
+                          {isAnalyzing ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                          {isAnalyzing ? 'Analyzing...' : analysis ? 'Re-Analyze' : 'Analyze Live'}
+                        </button>
+                      </div>
+                    </div>
+                    {itemErrors[evt.id] && (
+                      <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300">
+                        {itemErrors[evt.id]}
+                      </div>
+                    )}
+                    {outlook && !released && renderPreReleaseCard(outlook)}
+                    {analysis && renderAnalysisCard(`iq-${evt.id}`, analysis)}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-sky-500/30 bg-[#111827] overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-800 bg-[#0D1320] flex items-center justify-between gap-2">
+            <div className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+              <Newspaper className="w-4 h-4 text-sky-400" />
+              <span>Published NewsIQ Outlooks</span>
+            </div>
+            <span className="text-[10px] font-mono text-slate-400">
+              {activePreReleaseList.length} active · {publishedNewsIqOutlooks.length} live
+            </span>
+          </div>
+          <div className="divide-y divide-slate-800/80 max-h-96 overflow-y-auto text-xs">
+            {activePreReleaseList.map((ol) => (
+              <div key={`active-ol-${ol.eventId}`} className="p-3.5 space-y-2 bg-indigo-500/5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-indigo-200">{ol.title} ({ol.currency})</span>
+                  <span className="text-[10px] font-mono text-indigo-300">Active Pre-Release</span>
+                </div>
+                <p className="text-[11px] text-slate-300">{ol.headline_summary}</p>
+              </div>
+            ))}
+            {publishedNewsIqOutlooks.length === 0 && activePreReleaseList.length === 0 ? (
+              <div className="p-5 text-slate-400 text-center">
+                No published USD macro outlooks loaded yet. Tap Refresh Live Feeds or Predict on an upcoming USD event.
+              </div>
+            ) : (
+              publishedNewsIqOutlooks.map((hl) => {
+                const dtInfo = formatExactDayTime(hl.published_utc);
+                return (
+                  <div key={`iq-hl-${hl.id}`} className="p-3.5 flex items-start justify-between gap-3 hover:bg-slate-800/20">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                        <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 font-bold">
+                          {hl.source}
+                        </span>
+                        <span className="text-slate-400 font-mono">
+                          {dtInfo.dayLabel} · {dtInfo.localTime}
+                        </span>
+                      </div>
+                      <div className="font-semibold text-slate-100 leading-snug">{hl.title}</div>
+                    </div>
+                    <button
+                      onClick={() => void analyzeHeadline(hl)}
+                      disabled={analyzingId === hl.id}
+                      className="px-2.5 py-1 rounded-lg bg-[#26a69a] hover:bg-[#2bbbad] disabled:opacity-60 text-white text-[11px] font-semibold whitespace-nowrap shrink-0"
+                    >
+                      {analyzingId === hl.id ? '...' : 'Analyze'}
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </div>
+
       {/* SECTION 1: FULL WEEK ECONOMIC CALENDAR (Grouped by Day, Exact Day & Time + Analyze Button on EVERY Event) */}
       {(viewMode === 'all' || viewMode === 'calendar') && (
         <div className="rounded-xl border border-slate-800 bg-[#111827] overflow-hidden">
@@ -1025,7 +1361,7 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
               <CalendarClock className="w-4 h-4 text-amber-400" />
               <span>Full Week Economic News Calendar ({filteredEvents.length})</span>
             </div>
-            <span className="text-[11px] text-slate-500">All days · Local time + UTC · Analyze button on every release</span>
+            <span className="text-[11px] text-slate-500">All days · Local time + UTC · Predict &amp; Analyze on every release</span>
           </div>
 
           {groupedEventsByDay.length === 0 ? (
@@ -1109,6 +1445,9 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
                               </span>
                               <span>
                                 Previous: <strong className="text-slate-300">{evt.previous}</strong>
+                                {evt.revisionNote && (
+                                  <span className="text-amber-300"> ({evt.revisionNote})</span>
+                                )}
                               </span>
                               <span className="font-sans text-slate-500">
                                 Affects: {(evt.affectedSymbols ?? []).join(', ') || evt.currency}
@@ -1116,18 +1455,44 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
                             </div>
                           </div>
 
-                          <button
-                            onClick={() => { void analyzeCalendarEvent(evt); }}
-                            disabled={isAnalyzing}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#26a69a] hover:bg-[#2bbbad] disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
-                          >
-                            {isAnalyzing ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Sparkles className="w-3.5 h-3.5" />
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {!isEventReleasedNow(evt) && !/bank holiday/i.test(evt.title) && (
+                              <button
+                                onClick={() => { void predictCalendarEvent(evt); }}
+                                disabled={predictingId === evt.id}
+                                title="Generate a conditional pre-release IF-Beat / IF-Miss scenario outlook. Automatically cleared once released."
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                              >
+                                {predictingId === evt.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Sparkles className="w-3.5 h-3.5" />
+                                )}
+                                {preReleaseOutlooks[evt.id] ? 'Re-Predict' : 'Predict'}
+                              </button>
                             )}
-                            {isAnalyzing ? 'Analyzing...' : analysis ? 'Re-Analyze' : 'Analyze Live'}
-                          </button>
+                            {(!evt.actual || evt.actual === '—') && !/bank holiday/i.test(evt.title) && (
+                              <button
+                                onClick={() => prefillManualFromEvent(evt)}
+                                title="If an official Actual figure hasn't synced yet, click to enter it manually and run a full analysis."
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 text-xs font-semibold transition-colors whitespace-nowrap"
+                              >
+                                Enter Actual
+                              </button>
+                            )}
+                            <button
+                              onClick={() => { void analyzeCalendarEvent(evt); }}
+                              disabled={isAnalyzing}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#26a69a] hover:bg-[#2bbbad] disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                            >
+                              {isAnalyzing ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Sparkles className="w-3.5 h-3.5" />
+                              )}
+                              {isAnalyzing ? 'Analyzing...' : analysis ? 'Re-Analyze' : 'Analyze Live'}
+                            </button>
+                          </div>
                         </div>
 
                         {itemErr && (
@@ -1135,6 +1500,8 @@ export const NewsCalendar: React.FC<NewsCalendarProps> = ({
                             {itemErr}
                           </div>
                         )}
+
+                        {preReleaseOutlooks[evt.id] && !isEventReleasedNow(evt) && renderPreReleaseCard(preReleaseOutlooks[evt.id])}
 
                         {analysis && renderAnalysisCard(evt.id, analysis)}
                       </div>

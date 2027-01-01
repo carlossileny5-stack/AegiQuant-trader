@@ -179,7 +179,7 @@ export default function App() {
   const realMtfRef = useRef<MtfReading[]>([]);
   realMtfRef.current = realMtfReadings;
   const [economicEvents, setEconomicEvents] = useState<EconomicEvent[]>([]);
-  const [calendarSource, setCalendarSource] = useState<string>('forexfactory_live');
+  const [calendarSource, setCalendarSource] = useState<string>('biquote_live');
   const [calendarUpdatedAt, setCalendarUpdatedAt] = useState<number | null>(null);
   const [refreshingCalendar, setRefreshingCalendar] = useState(false);
   const [newsHeadlines, setNewsHeadlines] = useState<TrustedHeadline[]>([]);
@@ -243,6 +243,8 @@ export default function App() {
     }
   });
   const [signal, setSignal] = useState<TradingSignal | null>(null);
+  const [h1Signal, setH1Signal] = useState<TradingSignal | null>(null);
+  const [h1SignalLoading, setH1SignalLoading] = useState(false);
   const [scannerResults, setScannerResults] = useState<TradingSignal[]>([]);
   const [isScanningAll, setIsScanningAll] = useState(false);
 
@@ -724,7 +726,30 @@ export default function App() {
       candleSourceRef.current = source;
       const syncedInst: MarketInstrument =
         lastClose && lastClose > 0 ? { ...inst, basePrice: lastClose, priceSource: 'live' } : inst;
-      setSignal(analyzeMarket(syncedInst, timeframe, liveBars, riskRef.current, true, realMtfRef.current));
+      const computed = analyzeMarket(syncedInst, timeframe, liveBars, riskRef.current, true, realMtfRef.current);
+      setSignal(computed);
+      if (timeframe === '1H') {
+        setH1Signal(computed);
+        setH1SignalLoading(false);
+      }
+    };
+
+    const syncH1Entry = async () => {
+      if (timeframe === '1H') return;
+      setH1SignalLoading(true);
+      try {
+        const h1Payload = await fetchLiveCandles(inst.symbol, '1H', 120);
+        if (cancelled || !h1Payload || h1Payload.candles.length < 20) return;
+        const lastClose = h1Payload.candles[h1Payload.candles.length - 1]?.close;
+        const syncedInst: MarketInstrument =
+          lastClose && lastClose > 0 ? { ...inst, basePrice: lastClose, priceSource: 'live' } : inst;
+        const computedH1 = analyzeMarket(syncedInst, '1H', h1Payload.candles, riskRef.current, true, realMtfRef.current);
+        setH1Signal(computedH1);
+      } catch {
+        // leave 1H signal empty when unreachable
+      } finally {
+        if (!cancelled) setH1SignalLoading(false);
+      }
     };
 
     const syncMtf = async () => {
@@ -739,7 +764,11 @@ export default function App() {
           const lastClose = candlesRef.current[candlesRef.current.length - 1]?.close;
           const syncedInst: MarketInstrument =
             lastClose && lastClose > 0 ? { ...inst, basePrice: lastClose, priceSource: 'live' } : inst;
-          setSignal(analyzeMarket(syncedInst, timeframe, candlesRef.current, riskRef.current, true, data.readings));
+          const recomputed = analyzeMarket(syncedInst, timeframe, candlesRef.current, riskRef.current, true, data.readings);
+          setSignal(recomputed);
+          if (timeframe === '1H') {
+            setH1Signal(recomputed);
+          }
         }
       } catch {
         // Leave MTF empty honestly when unreachable
@@ -747,6 +776,7 @@ export default function App() {
     };
 
     void syncLive();
+    void syncH1Entry();
     void syncMtf();
     const pollId = setInterval(() => {
       if (isMarketOpen(inst.category)) {
@@ -1664,6 +1694,49 @@ export default function App() {
         }
       }
 
+      // Dedicated real 1H Entry signal check across active symbol + top 4 scanner leaders when viewing another timeframe
+      if (notifSettingsRef.current.enabled && notifSettingsRef.current.watch1hEntry && tf !== '1H') {
+        const candidateSymbols = Array.from(
+          new Set([
+            selectedSymbolRef.current,
+            ...results.slice(0, 4).map((r) => r.symbol),
+          ])
+        ).slice(0, 5);
+        let h1Pushed = 0;
+        await Promise.all(
+          candidateSymbols.map(async (sym) => {
+            const inst = list.find((m) => m.symbol === sym);
+            if (!inst) return;
+            try {
+              const h1Payload = await fetchLiveCandles(sym, '1H', 120);
+              if (!h1Payload || h1Payload.candles.length < 20) return;
+              const lastClose = h1Payload.candles[h1Payload.candles.length - 1]?.close;
+              const syncedInst: MarketInstrument =
+                lastClose && lastClose > 0 ? { ...inst, basePrice: lastClose, priceSource: 'live' } : inst;
+              const h1Sig = analyzeMarket(
+                syncedInst,
+                '1H',
+                h1Payload.candles,
+                riskRef.current,
+                sym === selectedSymbolRef.current,
+                sym === selectedSymbolRef.current ? realMtfRef.current : undefined
+              );
+              if (sym === selectedSymbolRef.current) {
+                setH1Signal(h1Sig);
+              }
+              const skipLoud = h1Pushed >= 2;
+              const emitted = await emitSignalAlert(h1Sig, '1H Entry', {
+                decimals: inst.decimals,
+                skipBrowserAndSound: skipLoud,
+              });
+              if (emitted && !skipLoud) h1Pushed += 1;
+            } catch {
+              // skip symbol if 1H feed unavailable
+            }
+          })
+        );
+      }
+
       if (notify) {
         const strongCount = results.filter((r) => r.confidence >= 85).length;
         addToast(
@@ -1728,6 +1801,27 @@ export default function App() {
     setAiLoading(true);
     setAiError(null);
     try {
+      const relevantUpcomingNews = economicEventsRef.current
+        .filter((e) => {
+          if (typeof e.minutesFromNow !== 'number') return false;
+          if (e.minutesFromNow < -15 || e.minutesFromNow > 24 * 60) return false;
+          const affectsSymbol =
+            e.affectedSymbols?.includes(activeSignal.symbol) ||
+            activeSignal.symbol.includes(e.currency) ||
+            e.currency === 'USD';
+          return affectsSymbol && (e.impact === 'High' || e.impact === 'Medium');
+        })
+        .sort((a, b) => a.minutesFromNow - b.minutesFromNow)
+        .slice(0, 6);
+
+      const recentCandles = candlesRef.current.slice(-60).map((c) => ({
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        volume: c.volume,
+      }));
+
       const res = await fetch('/api/ai/analyze-chart', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1746,7 +1840,8 @@ export default function App() {
           priceSource: activeSignal.priceSource,
           strategies: activeSignal.strategies,
           mtf: activeSignal.mtf,
-          upcomingNews: economicEventsRef.current.slice(0, 6),
+          upcomingNews: relevantUpcomingNews,
+          recentCandles,
         }),
       });
       const data = await res.json();
@@ -1800,6 +1895,9 @@ export default function App() {
       : inst;
     const freshSig = analyzeMarket(activeInst, tf, activeCandles, riskRef.current, true, realMtfRef.current);
     setSignal(freshSig);
+    if (tf === '1H') {
+      setH1Signal(freshSig);
+    }
     const feedName =
       candleSourceRef.current === 'live_twelvedata'
         ? 'Twelve Data'
@@ -1819,6 +1917,21 @@ export default function App() {
       autoAnalyzeRef.current ? 'Auto-Analyze' : 'Chart Analysis',
       { decimals: activeInst.decimals }
     );
+    if (notifSettingsRef.current.enabled && notifSettingsRef.current.watch1hEntry && tf !== '1H') {
+      setH1SignalLoading(true);
+      void fetchLiveCandles(activeInst.symbol, '1H', 120)
+        .then((h1Payload) => {
+          if (!h1Payload || h1Payload.candles.length < 20) return;
+          const h1Close = h1Payload.candles[h1Payload.candles.length - 1]?.close;
+          const h1Inst: MarketInstrument =
+            h1Close && h1Close > 0 ? { ...activeInst, basePrice: h1Close, priceSource: 'live' } : activeInst;
+          const h1Sig = analyzeMarket(h1Inst, '1H', h1Payload.candles, riskRef.current, true, realMtfRef.current);
+          setH1Signal(h1Sig);
+          return emitSignalAlert(h1Sig, '1H Entry', { decimals: activeInst.decimals });
+        })
+        .catch(() => undefined)
+        .finally(() => setH1SignalLoading(false));
+    }
     await handleRequestAiAnalysis(freshSig);
   };
 
@@ -3259,6 +3372,9 @@ export default function App() {
                     onSendToMt5={(side, sl, tp, lots) => {
                       void handleSendToMt5(side, sl, tp, lots);
                     }}
+                    h1Signal={h1Signal}
+                    h1Loading={h1SignalLoading}
+                    onSwitchTo1h={() => setTimeframe('1H')}
                   />
                 </div>
               </div>

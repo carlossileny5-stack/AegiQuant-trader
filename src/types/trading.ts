@@ -153,6 +153,19 @@ export interface TimeframeCascadeStep {
   strength: number;
 }
 
+export interface MarketRegimeTelemetry {
+  regime: 'Trending' | 'Ranging / Choppy' | 'Volatility Squeeze' | 'Volatile Breakout';
+  efficiencyRatio: number;
+  zScore20: number;
+  atrPct: number;
+  atrRatio: number;
+  channelPct20: number;
+  wickPressure: number;
+  rocShortPct: number;
+  rocMedPct: number;
+  sampleBars: number;
+}
+
 export interface AIAnalysisReport {
   verdict: 'Strong Setup' | 'Good Setup' | 'Medium Setup' | 'Weak Setup' | 'Stand Aside';
   executiveSummary: string;
@@ -167,6 +180,7 @@ export interface AIAnalysisReport {
   cascade?: TimeframeCascadeStep[];
   higherTimeframeBias?: string;
   entryTriggerNote?: string;
+  marketRegime?: MarketRegimeTelemetry | null;
 }
 
 export interface OpenPosition {
@@ -282,6 +296,9 @@ export interface EconomicEvent {
   forecast: string;
   previous: string;
   actual?: string;
+  revisionNote?: string;
+  source?: string;
+  sourceUrl?: string;
   released?: boolean;
   event_time_utc?: string;
   seconds_since_release?: number | null;
@@ -510,7 +527,8 @@ export type SignalAlertSource =
   | 'Chart Analysis'
   | 'Auto-Analyze'
   | 'Market Scanner'
-  | 'AI Deep Analysis';
+  | 'AI Deep Analysis'
+  | '1H Entry';
 
 export interface SignalAlert {
   id: string;
@@ -542,6 +560,7 @@ export interface SignalNotificationSettings {
   notifyDirections: 'BOTH' | 'BUY' | 'SELL';
   cooldownMinutes: number;
   watchScanner: boolean;
+  watch1hEntry: boolean;
   autoWebhook: boolean;
 }
 

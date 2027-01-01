@@ -7,8 +7,10 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import {
   computeEnsembleConsensus,
+  computeMarketRegimeMetrics,
   runQuantChartEnsemble,
   runQuantNewsEnsemble,
+  type CandleSnapshot,
   type EngineDirection,
   type EngineVote,
 } from './src/server/quantEnsemble.ts';
@@ -279,9 +281,9 @@ const candlesCache = new Map<string, { timestamp: number; source: 'live_twelveda
 const CANDLES_CACHE_TTL_MS = 15_000;
 const mtfCache = new Map<string, { timestamp: number; readings: Array<{ timeframe: string; bias: EngineDirection; strength: number; summary: string; source: string }> }>();
 const MTF_CACHE_TTL_MS = 60_000;
-let calendarCache: { timestamp: number; events: Array<Record<string, unknown>> } | null = null;
+let calendarCache: { timestamp: number; source: string; events: Array<Record<string, unknown>> } | null = null;
 let calendarBackoffUntil = 0;
-const CALENDAR_CACHE_TTL_MS = 60 * 60_000;
+const CALENDAR_CACHE_TTL_MS = 2 * 60_000;
 
 // Server capability status (never returns raw API keys to the browser)
 app.get('/api/market/status', (_req: Request, res: Response) => {
@@ -630,22 +632,172 @@ function formatRelativeTime(minutesFromNow: number, isoDate: string): string {
   return new Date(isoDate).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
+function formatBiquoteValue(
+  raw: number | null | undefined,
+  unit?: string | null,
+  multiplier?: string | null,
+  digits?: number | null
+): string {
+  if (raw === null || raw === undefined || !Number.isFinite(Number(raw))) return '';
+  const num = Number(raw);
+  const clampedDigits =
+    typeof digits === 'number' && Number.isFinite(digits)
+      ? Math.max(0, Math.min(3, Math.round(digits)))
+      : Number.isInteger(num)
+        ? 0
+        : 2;
+  const formatted = Number(num.toFixed(clampedDigits)).toString();
+  const mult = String(multiplier || '').toLowerCase();
+  const multSuffix =
+    mult === 'thousands'
+      ? 'K'
+      : mult === 'millions'
+        ? 'M'
+        : mult === 'billions'
+          ? 'B'
+          : mult === 'trillions'
+            ? 'T'
+            : '';
+  const unitSuffix = String(unit || '').toLowerCase() === 'percent' ? '%' : '';
+  return `${formatted}${multSuffix}${unitSuffix}`;
+}
+
 app.get('/api/market/calendar', async (_req: Request, res: Response) => {
   const nowMs = Date.now();
   if (calendarCache && nowMs - calendarCache.timestamp < CALENDAR_CACHE_TTL_MS) {
-    res.json({ cached: true, source: 'forexfactory_live', updatedAt: calendarCache.timestamp, events: calendarCache.events });
+    res.json({
+      cached: true,
+      source: calendarCache.source,
+      current_time_utc: new Date(nowMs).toISOString(),
+      updatedAt: calendarCache.timestamp,
+      events: calendarCache.events,
+    });
     return;
   }
   if (nowMs < calendarBackoffUntil) {
     res.json({
       cached: Boolean(calendarCache),
-      source: calendarCache ? 'forexfactory_cached' : 'rate_limited',
+      source: calendarCache ? `${calendarCache.source.replace('_live', '')}_cached` : 'rate_limited',
+      current_time_utc: new Date(nowMs).toISOString(),
       updatedAt: calendarCache?.timestamp ?? nowMs,
       events: calendarCache?.events ?? [],
     });
     return;
   }
 
+  // Primary: Biquote live economic calendar API (includes real Actual prints, Forecast, Previous, Revisions)
+  try {
+    const fromIso = new Date(nowMs - 4 * 86_400_000).toISOString().slice(0, 10);
+    const toIso = new Date(nowMs + 7 * 86_400_000).toISOString().slice(0, 10);
+    const bqUrl = `https://biquote.io/api/calendar?from=${fromIso}&to=${toIso}&countries=US,EU,DE,FR,IT,ES,GB,JP,AU,NZ,CA,CH&limit=500`;
+    const bqRes = await fetch(bqUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(7000),
+    });
+
+    if (bqRes.ok) {
+      const bqRaw = (await bqRes.json()) as Array<{
+        id?: string;
+        eventId?: string;
+        time?: string;
+        countryCode?: string;
+        currency?: string;
+        name?: string;
+        importance?: string;
+        type?: string;
+        unit?: string | null;
+        multiplier?: string | null;
+        digits?: number | null;
+        actual?: number | null;
+        forecast?: number | null;
+        previous?: number | null;
+        revisedPrevious?: number | null;
+        sourceUrl?: string | null;
+      }>;
+
+      if (Array.isArray(bqRaw) && bqRaw.length > 0) {
+        const seen = new Set<string>();
+        const events = bqRaw
+          .filter((e) => e && e.name && e.currency && e.time)
+          .map((e, idx) => {
+            const ts = Date.parse(e.time!);
+            const minutesFromNow = Number.isFinite(ts) ? Math.round((ts - nowMs) / 60000) : 0;
+            const secondsSinceRelease = Number.isFinite(ts) ? Math.round((nowMs - ts) / 1000) : null;
+            const ccy = String(e.currency).toUpperCase();
+            const isHoliday = String(e.type || '').toLowerCase() === 'holiday';
+            const rawImp = String(e.importance || 'low').toLowerCase();
+            const impact: 'High' | 'Medium' | 'Low' = isHoliday
+              ? 'Low'
+              : rawImp === 'high'
+                ? 'High'
+                : rawImp === 'medium'
+                  ? 'Medium'
+                  : 'Low';
+            const actualStr = formatBiquoteValue(e.actual, e.unit, e.multiplier, e.digits);
+            const forecastStr = formatBiquoteValue(e.forecast, e.unit, e.multiplier, e.digits);
+            const previousStr = formatBiquoteValue(e.previous, e.unit, e.multiplier, e.digits);
+            const revisedStr = formatBiquoteValue(e.revisedPrevious, e.unit, e.multiplier, e.digits);
+            const hasMeaningfulRevision =
+              e.previous !== null &&
+              e.previous !== undefined &&
+              e.revisedPrevious !== null &&
+              e.revisedPrevious !== undefined &&
+              Math.abs(Number(e.revisedPrevious) - Number(e.previous)) > 0.001;
+            const baseTitle = cleanText(e.name, 100);
+            const title =
+              isHoliday && !baseTitle.toLowerCase().includes('holiday')
+                ? `${baseTitle} (Bank Holiday)`
+                : baseTitle;
+            const released = minutesFromNow < 0 || Boolean(actualStr);
+            const staleData = released && secondsSinceRelease !== null && secondsSinceRelease > 3600;
+            return {
+              id: cleanText(e.id || `bq-${ccy}-${idx}-${Number.isFinite(ts) ? ts : 0}`, 64),
+              title,
+              currency: ccy,
+              impact,
+              forecast: forecastStr || '—',
+              previous: previousStr || '—',
+              actual: actualStr || undefined,
+              revisionNote: hasMeaningfulRevision && revisedStr ? `Revised from ${previousStr} to ${revisedStr}` : undefined,
+              source: 'Biquote',
+              sourceUrl: cleanText(e.sourceUrl, 240) || undefined,
+              released,
+              event_time_utc: Number.isFinite(ts) ? new Date(ts).toISOString() : undefined,
+              seconds_since_release: secondsSinceRelease,
+              stale_data: staleData,
+              minutesFromNow,
+              timeLabel: Number.isFinite(ts) ? formatRelativeTime(minutesFromNow, e.time!) : 'TBD',
+              affectedSymbols: CURRENCY_SYMBOL_MAP[ccy] ?? [],
+            };
+          })
+          .filter((evt) => {
+            const dedupeKey = `${evt.currency}|${evt.title.toLowerCase()}|${evt.event_time_utc ?? ''}`;
+            if (seen.has(dedupeKey)) return false;
+            seen.add(dedupeKey);
+            return true;
+          })
+          .sort((a, b) => a.minutesFromNow - b.minutesFromNow)
+          .slice(0, 250);
+
+        if (events.length > 0) {
+          const now = Date.now();
+          calendarCache = { timestamp: now, source: 'biquote_live', events };
+          res.json({
+            cached: false,
+            source: 'biquote_live',
+            current_time_utc: new Date(now).toISOString(),
+            updatedAt: now,
+            events,
+          });
+          return;
+        }
+      }
+    }
+  } catch {
+    // Fall through cleanly to Forex Factory weekly JSON fallback
+  }
+
+  // Fallback: Forex Factory public weekly JSON feed (note: FF JSON omits Actual prints)
   try {
     const calRes = await fetch('https://nfs.faireconomy.media/ff_calendar_thisweek.json', {
       headers: { 'User-Agent': 'Mozilla/5.0' },
@@ -656,7 +808,8 @@ app.get('/api/market/calendar', async (_req: Request, res: Response) => {
       calendarBackoffUntil = Date.now() + Math.min(900, Math.max(60, retrySec)) * 1000;
       res.json({
         cached: Boolean(calendarCache),
-        source: calendarCache ? 'forexfactory_cached' : 'rate_limited',
+        source: calendarCache ? `${calendarCache.source.replace('_live', '')}_cached` : 'rate_limited',
+        current_time_utc: new Date(Date.now()).toISOString(),
         updatedAt: calendarCache?.timestamp ?? Date.now(),
         events: calendarCache?.events ?? [],
       });
@@ -666,7 +819,8 @@ app.get('/api/market/calendar', async (_req: Request, res: Response) => {
       calendarBackoffUntil = Date.now() + 120_000;
       res.json({
         cached: Boolean(calendarCache),
-        source: calendarCache ? 'forexfactory_cached' : 'unavailable',
+        source: calendarCache ? `${calendarCache.source.replace('_live', '')}_cached` : 'unavailable',
+        current_time_utc: new Date(Date.now()).toISOString(),
         updatedAt: calendarCache?.timestamp ?? Date.now(),
         events: calendarCache?.events ?? [],
       });
@@ -682,7 +836,11 @@ app.get('/api/market/calendar', async (_req: Request, res: Response) => {
       actual?: string;
     }>;
     if (!Array.isArray(raw)) {
-      res.json({ cached: Boolean(calendarCache), source: calendarCache ? 'forexfactory_cached' : 'unavailable', events: calendarCache?.events ?? [] });
+      res.json({
+        cached: Boolean(calendarCache),
+        source: calendarCache ? `${calendarCache.source.replace('_live', '')}_cached` : 'unavailable',
+        events: calendarCache?.events ?? [],
+      });
       return;
     }
 
@@ -725,7 +883,7 @@ app.get('/api/market/calendar', async (_req: Request, res: Response) => {
       .slice(0, 250);
 
     const now = Date.now();
-    calendarCache = { timestamp: now, events };
+    calendarCache = { timestamp: now, source: 'forexfactory_live', events };
     res.json({ cached: false, source: 'forexfactory_live', current_time_utc: new Date(now).toISOString(), updatedAt: now, events });
   } catch {
     res.json({ cached: false, source: 'unavailable', current_time_utc: new Date().toISOString(), events: [] });
@@ -750,6 +908,7 @@ const TRUSTED_SOURCES_LIST = TRUSTED_NEWS_FEEDS.map((f) => f.source).concat([
   'TradingEconomics',
   'FMP',
   'Forex Factory',
+  'Biquote',
 ]);
 const TRUSTED_SOURCE_SET = new Set(TRUSTED_SOURCES_LIST.map((s) => s.toLowerCase()));
 
@@ -1225,12 +1384,35 @@ app.post('/api/ai/analyze-chart', async (req: Request, res: Response) => {
       }))
     : [];
 
+  const recentCandles: CandleSnapshot[] = Array.isArray(body.recentCandles)
+    ? body.recentCandles
+        .slice(-60)
+        .map((c: Record<string, unknown>) => ({
+          open: Number(c.open),
+          high: Number(c.high),
+          low: Number(c.low),
+          close: Number(c.close),
+          volume: c.volume !== undefined ? Number(c.volume) : undefined,
+        }))
+        .filter(
+          (c: CandleSnapshot) =>
+            Number.isFinite(c.open) &&
+            Number.isFinite(c.high) &&
+            Number.isFinite(c.low) &&
+            Number.isFinite(c.close) &&
+            c.close > 0
+        )
+    : [];
+
+  const marketRegime = computeMarketRegimeMetrics(recentCandles);
+
   const promptPayload = {
     symbol,
     category,
     activeTimeframe: timeframe,
     priceSource,
     quantitativeSignal: { direction, confidence, entry, stopLoss, tp1, tp2, tp3, riskReward },
+    marketRegime,
     topDownBiasTimeframes: cascade.filter((c) => c.role === 'Bias'),
     entryTimingTimeframes: cascade.filter((c) => c.role === 'Entry'),
     strategies: strategiesSummary,
@@ -1239,14 +1421,14 @@ app.post('/api/ai/analyze-chart', async (req: Request, res: Response) => {
 
   const systemPrompt =
     'You are a senior quantitative trading analyst performing a disciplined top-down multi-timeframe review. ' +
-    'ALWAYS evaluate higher-timeframe structural bias FIRST (1W -> 1D -> 4H) and then entry timing alignment (1H -> 30m -> 15m -> 5m -> 1m). ' +
-    'If 1W/1D/4H conflict with lower-timeframe entry signals, downgrade the verdict and advise Stand Aside or Wait for Confirmation. ' +
+    'ALWAYS evaluate higher-timeframe structural bias FIRST (1W -> 1D -> 4H), real statistical regime telemetry (Kaufman Efficiency Ratio, 20-bar Z-Score exhaustion, ATR ratio, Donchian % position, wick pressure, ROC slope), and then entry timing alignment (1H -> 30m -> 15m -> 5m -> 1m). ' +
+    'If 1W/1D/4H conflict with lower-timeframe entry signals, if regime is choppy (ER < 0.30), or if |Z-Score| >= 2.0 suggests exhaustion, downgrade the verdict and advise Stand Aside or Wait for Confirmation. ' +
     'Never guarantee profits, never claim high-confidence setups cannot lose, and explicitly note news risk or live-feed data delay limitations.';
 
-  const peerPrompt = `Give a concise 2-sentence verdict (start strictly with BUY, SELL, or WAIT) on this 1W/1D/4H -> 1H/30m/15m/5m/1m setup:\n${JSON.stringify(promptPayload)}`;
+  const peerPrompt = `Give a concise 2-sentence verdict (start strictly with BUY, SELL, or WAIT) on this 1W/1D/4H -> 1H/30m/15m/5m/1m setup including its regime telemetry:\n${JSON.stringify(promptPayload)}`;
 
   try {
-    // Run Gemini, all optional cloud LLMs, and all 6 built-in quant/time-series engines simultaneously
+    // Run Gemini, all optional cloud LLMs, and up to 10 built-in quant/OHLC statistical engines simultaneously
     const quantVotes = runQuantChartEnsemble({
       symbol,
       direction,
@@ -1258,6 +1440,8 @@ app.post('/api/ai/analyze-chart', async (req: Request, res: Response) => {
       cascade,
       strategies: strategiesSummary,
       upcomingNews,
+      recentCandles,
+      marketRegime,
     });
 
     const [geminiInteraction, optionalLlms] = await Promise.all([
@@ -1394,6 +1578,7 @@ app.post('/api/ai/analyze-chart', async (req: Request, res: Response) => {
         cascade,
         engines,
         consensus,
+        marketRegime,
       },
       analyzedAt: new Date().toISOString(),
     });
@@ -1761,7 +1946,7 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
       : isUpcomingFar
         ? `Scheduled in ${Math.abs(Math.round((secondsSinceRelease ?? 0) / 60))}m — Actual release data not yet published.`
         : isPastNoPrint
-          ? 'Weekly feed does not include an Actual print for this past event.'
+          ? 'No official Actual print published for this past event yet.'
           : 'Actual release data not yet published.';
     const missingTiming = isBankHoliday
       ? 'Liquidity may be thinner than usual on this currency; no news trade cooldown needed.'
@@ -1771,7 +1956,7 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
           ? 'Medium-impact release window active — wait for the official Actual print before trading.'
           : isUpcomingFar
             ? 'Release is not yet due — no active news cooldown right now.'
-            : 'No verified Actual print available in the weekly feed — no active cooldown required.';
+            : 'No verified Actual print published yet — you can enter it manually or wait for the next refresh.';
     const missingRiskWarning =
       missingCooldownMin > 0
         ? `Active release window — avoid blind news entries until the official Actual print is published (${missingCooldownMin}m cooldown).`
@@ -2337,6 +2522,141 @@ app.post('/api/ai/analyze-news-event', async (req: Request, res: Response) => {
   }
 });
 
+// Pre-Release News Scenario Outlook ("News Predict") — conditional IF-Beat / IF-Miss outlook ONLY while unreleased.
+// Automatically returns cleared: true once an event is released or has an Actual figure.
+app.post('/api/ai/predict-news-outlook', async (req: Request, res: Response) => {
+  const eventObj = (req.body?.event ?? {}) as Record<string, unknown>;
+  const eventId = cleanText(eventObj.id, 100);
+  const title = cleanText(eventObj.title, 180);
+  const currency = cleanText(eventObj.currency, 10).toUpperCase() || 'USD';
+  const impact = eventObj.impact === 'High' || eventObj.impact === 'Medium' ? eventObj.impact : 'Low';
+  const forecast = cleanText(eventObj.forecast, 48) || 'N/A';
+  const previous = cleanText(eventObj.previous, 48) || 'N/A';
+  const actual = cleanText(eventObj.actual, 48);
+  const rawTime = cleanText(eventObj.event_time_utc, 40);
+  const ts = rawTime ? Date.parse(rawTime) : NaN;
+  const isReleased =
+    Boolean(actual && actual !== '—' && actual.toLowerCase() !== 'pending') ||
+    (Number.isFinite(ts) && Date.now() >= ts);
+
+  if (!title) {
+    res.status(400).json({ error: 'Event title is required for pre-release outlook.' });
+    return;
+  }
+
+  if (isReleased) {
+    res.json({
+      cleared: true,
+      eventId,
+      reason: 'This event has already been released. Pre-release outlook was cleared automatically — use Analyze Live or Enter Actual for post-release analysis.',
+    });
+    return;
+  }
+
+  if (/bank holiday/i.test(title)) {
+    res.json({
+      cleared: false,
+      outlook: {
+        eventId,
+        title,
+        currency,
+        impact,
+        forecast,
+        previous,
+        event_time_utc: Number.isFinite(ts) ? new Date(ts).toISOString() : undefined,
+        status: 'PRE_RELEASE_OUTLOOK',
+        headline_summary: 'Bank Holiday — thinner liquidity expected; no macro figure release.',
+        bias_if_beat: 'N/A (No numerical print)',
+        bias_if_miss: 'N/A (No numerical print)',
+        in_line_bias: 'Neutral / Low volume range',
+        volatility_expectation: 'Low',
+        affected_symbols: CURRENCY_SYMBOL_MAP[currency] ?? ['XAU/USD', 'EUR/USD'],
+        risk_warning: 'Watch for slightly wider spreads during holiday sessions.',
+        generatedAt: new Date().toISOString(),
+      },
+    });
+    return;
+  }
+
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(503).json({
+      error: 'Pre-release News Outlook requires GEMINI_API_KEY in Settings > Secrets.',
+    });
+    return;
+  }
+
+  const affectedSymbols = CURRENCY_SYMBOL_MAP[currency] ?? ['XAU/USD', 'EUR/USD', 'GBP/USD'];
+  const prompt =
+    `Event (UNRELEASED): ${title} (${currency}, ${impact} impact)\n` +
+    `Scheduled Forecast: ${forecast} | Previous: ${previous}\n` +
+    `Affected Symbols: ${affectedSymbols.join(', ')}\n\n` +
+    'Generate a STRICTLY CONDITIONAL Pre-Release Scenario Outlook based ONLY on economic theory and Forecast vs Previous. ' +
+    'NEVER predict or invent an Actual figure. Clearly state how markets typically react IF Actual beats Forecast vs IF Actual misses Forecast vs IF In-Line.';
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction:
+        'You are an institutional macro strategist preparing a conditional PRE-RELEASE scenario plan before an economic release. ' +
+        'STRICT ANTI-HALLUCINATION RULE: Never invent or claim to know the upcoming Actual figure. Only explain IF-Beat, IF-Miss, and IF-In-Line scenarios clearly and concisely.',
+      generation_config: { thinking_level: 'low' },
+      input: prompt,
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            headline_summary: { type: 'string' },
+            bias_if_beat: { type: 'string' },
+            bias_if_miss: { type: 'string' },
+            in_line_bias: { type: 'string' },
+            volatility_expectation: { type: 'string', enum: ['High', 'Moderate', 'Low'] },
+            risk_warning: { type: 'string' },
+          },
+          required: [
+            'headline_summary',
+            'bias_if_beat',
+            'bias_if_miss',
+            'in_line_bias',
+            'volatility_expectation',
+            'risk_warning',
+          ],
+        },
+      },
+    });
+    const parsed = safeJsonObject(interaction.output_text || '{}');
+    res.json({
+      cleared: false,
+      outlook: {
+        eventId,
+        title,
+        currency,
+        impact,
+        forecast,
+        previous,
+        event_time_utc: Number.isFinite(ts) ? new Date(ts).toISOString() : undefined,
+        status: 'PRE_RELEASE_OUTLOOK',
+        headline_summary: cleanText(parsed.headline_summary, 280),
+        bias_if_beat: cleanText(parsed.bias_if_beat, 260),
+        bias_if_miss: cleanText(parsed.bias_if_miss, 260),
+        in_line_bias: cleanText(parsed.in_line_bias, 220),
+        volatility_expectation:
+          parsed.volatility_expectation === 'High' || parsed.volatility_expectation === 'Moderate'
+            ? parsed.volatility_expectation
+            : 'Low',
+        affected_symbols: affectedSymbols.slice(0, 4),
+        risk_warning: cleanText(parsed.risk_warning, 240),
+        generatedAt: new Date().toISOString(),
+      },
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Unknown error';
+    res.status(500).json({ error: `Pre-release outlook failed: ${message}` });
+  }
+});
+
 // Engine 2: Jessica Vision — Multimodal Chart Screenshot Analyzer (TradingView, MT4/MT5, Exnova, Olymp Trade, Pocket Option, OTC)
 const ALLOWED_VISION_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
 
@@ -2651,9 +2971,9 @@ app.post('/api/ai/jessica-chat', async (req: Request, res: Response) => {
   }
 
   const history = Array.isArray(req.body?.history)
-    ? req.body.history.slice(-8).map((m: Record<string, unknown>) => ({
+    ? req.body.history.slice(-20).map((m: Record<string, unknown>) => ({
         role: m.role === 'assistant' ? 'assistant' : 'user',
-        text: cleanText(m.text, 500),
+        text: cleanText(m.text, 600),
       }))
     : [];
 

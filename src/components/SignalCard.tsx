@@ -42,6 +42,9 @@ interface SignalCardProps {
   mt5TradeAllowed?: boolean;
   mt5Sending?: boolean;
   onSendToMt5?: (side: 'BUY' | 'SELL', sl: number, tp: number, lots: number) => void;
+  h1Signal?: TradingSignal | null;
+  h1Loading?: boolean;
+  onSwitchTo1h?: () => void;
 }
 
 export const SignalCard: React.FC<SignalCardProps> = ({
@@ -69,6 +72,9 @@ export const SignalCard: React.FC<SignalCardProps> = ({
   mt5TradeAllowed = false,
   mt5Sending = false,
   onSendToMt5,
+  h1Signal = null,
+  h1Loading = false,
+  onSwitchTo1h,
 }) => {
   const [selectedSide, setSelectedSide] = useState<'BUY' | 'SELL' | null>(null);
   const [showStrategies, setShowStrategies] = useState(true);
@@ -307,6 +313,92 @@ export const SignalCard: React.FC<SignalCardProps> = ({
           ))}
         </div>
       </div>
+
+      {/* Dedicated 1H Entry Signal Snapshot */}
+      {(signal.timeframe !== '1H' || h1Loading) && (
+        <div className="px-4 pb-2.5">
+          <div className="rounded-lg border border-indigo-500/35 bg-indigo-500/8 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[11px] font-semibold text-indigo-200">
+                  1H Entry Signal
+                </span>
+                {h1Signal && (() => {
+                  const h1BuyAgree = h1Signal.strategies.filter((s) => s.signal === 'BUY').length;
+                  const h1SellAgree = h1Signal.strategies.filter((s) => s.signal === 'SELL').length;
+                  const h1Agree = h1Signal.direction === 'BUY' ? h1BuyAgree : h1SellAgree;
+                  const h1Oppose = h1Signal.direction === 'BUY' ? h1SellAgree : h1BuyAgree;
+                  const h1Clear = h1Agree >= 7 && h1Oppose < h1Agree - 1 && h1Signal.confidence >= minConfidence && !hardBlocked;
+                  const h1AlignedWithActive = h1Signal.direction === signal.direction;
+                  return (
+                    <>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                          h1Clear
+                            ? h1Signal.direction === 'BUY'
+                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/35'
+                              : 'bg-rose-500/20 text-rose-300 border-rose-500/35'
+                            : 'bg-amber-500/15 text-amber-200 border-amber-500/30'
+                        }`}
+                      >
+                        {h1Clear ? `1H ${h1Signal.direction}` : `1H WAIT (${h1Signal.direction})`}
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-300">
+                        {h1Signal.confidence}%
+                      </span>
+                      <span
+                        className={`text-[10px] font-medium ${
+                          h1AlignedWithActive ? 'text-emerald-300' : 'text-amber-300'
+                        }`}
+                      >
+                        {h1AlignedWithActive ? '· Aligned' : '· Counter'}
+                      </span>
+                    </>
+                  );
+                })()}
+              </div>
+              {onSwitchTo1h && (
+                <button
+                  type="button"
+                  onClick={onSwitchTo1h}
+                  className="text-[10px] font-semibold text-indigo-300 hover:text-indigo-200 whitespace-nowrap shrink-0"
+                >
+                  Open 1H
+                </button>
+              )}
+            </div>
+            {h1Loading && !h1Signal ? (
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                <span>Scanning live 1H candles...</span>
+              </div>
+            ) : h1Signal ? (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px] font-mono tabular-nums">
+                <div className="rounded bg-[#0D1320] border border-slate-800 px-2 py-1">
+                  <div className="text-slate-500">Entry</div>
+                  <div className="text-slate-100 font-semibold">{h1Signal.entry.toFixed(dec)}</div>
+                </div>
+                <div className="rounded bg-[#0D1320] border border-slate-800 px-2 py-1">
+                  <div className="text-slate-500">SL</div>
+                  <div className="text-rose-400 font-semibold">{h1Signal.stopLoss.toFixed(dec)}</div>
+                </div>
+                <div className="rounded bg-[#0D1320] border border-slate-800 px-2 py-1">
+                  <div className="text-slate-500">TP1</div>
+                  <div className="text-emerald-300 font-semibold">{h1Signal.tp1.toFixed(dec)}</div>
+                </div>
+                <div className="rounded bg-[#0D1320] border border-slate-800 px-2 py-1">
+                  <div className="text-slate-500">TP2</div>
+                  <div className="text-emerald-400 font-semibold">{h1Signal.tp2.toFixed(dec)}</div>
+                </div>
+              </div>
+            ) : (
+              <div className="text-[11px] text-slate-400">
+                1H entry levels load automatically from live 1H candles.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Active Open Trade Box (AUTO or MANUAL) */}
       {activePosition && (
@@ -570,6 +662,76 @@ export const SignalCard: React.FC<SignalCardProps> = ({
                       </div>
                     </div>
                   ))}
+                </div>
+              </div>
+            )}
+
+            {aiReport.marketRegime && (
+              <div className="rounded border border-indigo-500/25 bg-indigo-500/5 px-2.5 py-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[10px]">
+                  <span className="font-semibold text-indigo-300 uppercase tracking-wide">
+                    Live Market Regime
+                  </span>
+                  <span className="font-semibold text-slate-100">
+                    {aiReport.marketRegime.regime}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono tabular-nums">
+                  <div className="rounded bg-[#111827] border border-slate-800 px-1.5 py-1">
+                    <div className="text-slate-500">Kaufman ER</div>
+                    <div className="text-slate-100 font-semibold">
+                      {aiReport.marketRegime.efficiencyRatio.toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="rounded bg-[#111827] border border-slate-800 px-1.5 py-1">
+                    <div className="text-slate-500">Z-Score (20)</div>
+                    <div
+                      className={`font-semibold ${
+                        Math.abs(aiReport.marketRegime.zScore20) >= 2
+                          ? 'text-amber-300'
+                          : 'text-slate-100'
+                      }`}
+                    >
+                      {aiReport.marketRegime.zScore20 >= 0 ? '+' : ''}
+                      {aiReport.marketRegime.zScore20.toFixed(2)}σ
+                    </div>
+                  </div>
+                  <div className="rounded bg-[#111827] border border-slate-800 px-1.5 py-1">
+                    <div className="text-slate-500">ATR Ratio</div>
+                    <div className="text-slate-100 font-semibold">
+                      ×{aiReport.marketRegime.atrRatio.toFixed(2)} ({aiReport.marketRegime.atrPct.toFixed(2)}%)
+                    </div>
+                  </div>
+                  <div className="rounded bg-[#111827] border border-slate-800 px-1.5 py-1">
+                    <div className="text-slate-500">Range (20)</div>
+                    <div className="text-slate-100 font-semibold">
+                      {aiReport.marketRegime.channelPct20.toFixed(0)}%
+                    </div>
+                  </div>
+                  <div className="rounded bg-[#111827] border border-slate-800 px-1.5 py-1">
+                    <div className="text-slate-500">Wick Flow</div>
+                    <div
+                      className={`font-semibold ${
+                        aiReport.marketRegime.wickPressure >= 20
+                          ? 'text-emerald-300'
+                          : aiReport.marketRegime.wickPressure <= -20
+                            ? 'text-rose-300'
+                            : 'text-slate-200'
+                      }`}
+                    >
+                      {aiReport.marketRegime.wickPressure >= 0 ? '+' : ''}
+                      {aiReport.marketRegime.wickPressure}%
+                    </div>
+                  </div>
+                  <div className="rounded bg-[#111827] border border-slate-800 px-1.5 py-1">
+                    <div className="text-slate-500">ROC 3 / 10</div>
+                    <div className="text-slate-100 font-semibold truncate">
+                      {aiReport.marketRegime.rocShortPct >= 0 ? '+' : ''}
+                      {aiReport.marketRegime.rocShortPct.toFixed(2)} /{' '}
+                      {aiReport.marketRegime.rocMedPct >= 0 ? '+' : ''}
+                      {aiReport.marketRegime.rocMedPct.toFixed(2)}%
+                    </div>
+                  </div>
                 </div>
               </div>
             )}

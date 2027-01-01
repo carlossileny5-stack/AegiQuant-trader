@@ -292,7 +292,7 @@ export const JessicaChatDrawer: React.FC<JessicaChatDrawerProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             message: content,
-            history: nextHistory.slice(-8).map((m) => ({ role: m.role, text: m.text })),
+            history: nextHistory.slice(-20).map((m) => ({ role: m.role, text: m.text })),
             telemetry,
           }),
         });

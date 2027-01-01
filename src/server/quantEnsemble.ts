@@ -28,6 +28,27 @@ export interface EnsembleConsensus {
   summary: string;
 }
 
+export interface CandleSnapshot {
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume?: number;
+}
+
+export interface MarketRegimeTelemetry {
+  regime: 'Trending' | 'Ranging / Choppy' | 'Volatility Squeeze' | 'Volatile Breakout';
+  efficiencyRatio: number;
+  zScore20: number;
+  atrPct: number;
+  atrRatio: number;
+  channelPct20: number;
+  wickPressure: number;
+  rocShortPct: number;
+  rocMedPct: number;
+  sampleBars: number;
+}
+
 export interface QuantChartInput {
   symbol: string;
   direction: EngineDirection;
@@ -50,6 +71,113 @@ export interface QuantChartInput {
   upcomingNews: Array<{
     impact: string;
   }>;
+  recentCandles?: CandleSnapshot[];
+  marketRegime?: MarketRegimeTelemetry | null;
+}
+
+/**
+ * Pure real-candle statistical telemetry (zero simulated values).
+ * Computes Kaufman Efficiency Ratio, 20-bar Z-Score, ATR% vs baseline,
+ * Donchian 20-bar range position, 3-bar wick rejection pressure, and ROC slopes.
+ */
+export function computeMarketRegimeMetrics(candles?: CandleSnapshot[]): MarketRegimeTelemetry | null {
+  if (!Array.isArray(candles)) return null;
+  const clean = candles.filter(
+    (c) =>
+      c &&
+      Number.isFinite(c.open) &&
+      Number.isFinite(c.high) &&
+      Number.isFinite(c.low) &&
+      Number.isFinite(c.close) &&
+      c.close > 0 &&
+      c.high >= c.low
+  );
+  if (clean.length < 20) return null;
+
+  const last = clean[clean.length - 1];
+
+  // Kaufman Efficiency Ratio (ER) over last 14 bars (0 = pure chop, 1 = straight trend)
+  const erPeriod = Math.min(14, clean.length - 1);
+  const erStart = clean.length - 1 - erPeriod;
+  const netMove = Math.abs(last.close - clean[erStart].close);
+  let pathLength = 0;
+  for (let i = erStart + 1; i < clean.length; i += 1) {
+    pathLength += Math.abs(clean[i].close - clean[i - 1].close);
+  }
+  const efficiencyRatio = pathLength > 0 ? clamp(netMove / pathLength, 0, 1) : 0;
+
+  // 20-bar Z-Score of close price
+  const slice20 = clean.slice(-20);
+  const mean20 = slice20.reduce((sum, c) => sum + c.close, 0) / slice20.length;
+  const variance20 = slice20.reduce((sum, c) => sum + (c.close - mean20) ** 2, 0) / slice20.length;
+  const std20 = Math.sqrt(variance20);
+  const zScore20 = std20 > 0 ? clamp((last.close - mean20) / std20, -4, 4) : 0;
+
+  // True Range series for ATR(14) and baseline comparison
+  const trs: number[] = [];
+  for (let i = 1; i < clean.length; i += 1) {
+    const prevClose = clean[i - 1].close;
+    const tr = Math.max(
+      clean[i].high - clean[i].low,
+      Math.abs(clean[i].high - prevClose),
+      Math.abs(clean[i].low - prevClose)
+    );
+    trs.push(tr);
+  }
+  const recentTrs = trs.slice(-Math.min(14, trs.length));
+  const atr14 = recentTrs.reduce((a, b) => a + b, 0) / Math.max(1, recentTrs.length);
+  const baselineTrs = trs.slice(-Math.min(45, trs.length));
+  const baselineAtr = baselineTrs.reduce((a, b) => a + b, 0) / Math.max(1, baselineTrs.length);
+  const atrPct = last.close > 0 ? (atr14 / last.close) * 100 : 0;
+  const atrRatio = baselineAtr > 0 ? clamp(atr14 / baselineAtr, 0.25, 4) : 1;
+
+  // Donchian 20-bar channel position (0% = low, 100% = high)
+  const high20 = Math.max(...slice20.map((c) => c.high));
+  const low20 = Math.min(...slice20.map((c) => c.low));
+  const channelPct20 = high20 > low20 ? clamp(((last.close - low20) / (high20 - low20)) * 100, 0, 100) : 50;
+
+  // Last 3-bar buyer vs seller wick rejection pressure (-100 = strong upper rejection, +100 = strong lower rejection)
+  const last3 = clean.slice(-3);
+  let wickAccum = 0;
+  let wickCount = 0;
+  for (const bar of last3) {
+    const range = bar.high - bar.low;
+    if (range <= 0) continue;
+    const lowerWick = Math.min(bar.open, bar.close) - bar.low;
+    const upperWick = bar.high - Math.max(bar.open, bar.close);
+    const bodyBias = (bar.close - bar.open) / range;
+    wickAccum += ((lowerWick - upperWick) / range) * 0.7 + bodyBias * 0.3;
+    wickCount += 1;
+  }
+  const wickPressure = wickCount > 0 ? Math.round(clamp((wickAccum / wickCount) * 100, -100, 100)) : 0;
+
+  // Real Rate-of-Change (3-bar short vs 10-bar medium)
+  const bar3 = clean[Math.max(0, clean.length - 4)];
+  const bar10 = clean[Math.max(0, clean.length - 11)];
+  const rocShortPct = bar3.close > 0 ? ((last.close - bar3.close) / bar3.close) * 100 : 0;
+  const rocMedPct = bar10.close > 0 ? ((last.close - bar10.close) / bar10.close) * 100 : 0;
+
+  let regime: MarketRegimeTelemetry['regime'] = 'Ranging / Choppy';
+  if (atrRatio >= 1.35 && efficiencyRatio >= 0.35) {
+    regime = 'Volatile Breakout';
+  } else if (atrRatio <= 0.78) {
+    regime = 'Volatility Squeeze';
+  } else if (efficiencyRatio >= 0.42) {
+    regime = 'Trending';
+  }
+
+  return {
+    regime,
+    efficiencyRatio: Number(efficiencyRatio.toFixed(2)),
+    zScore20: Number(zScore20.toFixed(2)),
+    atrPct: Number(atrPct.toFixed(3)),
+    atrRatio: Number(atrRatio.toFixed(2)),
+    channelPct20: Number(channelPct20.toFixed(1)),
+    wickPressure,
+    rocShortPct: Number(rocShortPct.toFixed(3)),
+    rocMedPct: Number(rocMedPct.toFixed(3)),
+    sampleBars: clean.length,
+  };
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -174,7 +302,7 @@ export function runQuantChartEnsemble(input: QuantChartInput): EngineVote[] {
   const neutralStrats = Math.max(0, input.strategies.length - buyStrats - sellStrats);
   const rrText = Number.isFinite(input.riskRewardRatio) && input.riskRewardRatio > 0 ? `1:${input.riskRewardRatio.toFixed(1)}` : 'N/A';
 
-  return [
+  const votes: EngineVote[] = [
     toVote(
       'tanh_blend',
       'Weighted Tanh Blend',
@@ -222,6 +350,78 @@ export function runQuantChartEnsemble(input: QuantChartInput): EngineVote[] {
         : `Calm calendar window (×${volFactor.toFixed(2)} divisor).`
     ),
   ];
+
+  // Real candle-derived statistical engines (only added when genuine OHLC bars exist)
+  const regime = input.marketRegime ?? computeMarketRegimeMetrics(input.recentCandles);
+  if (regime) {
+    // 7. Kaufman Efficiency Ratio Regime Filter
+    const erMultiplier =
+      regime.regime === 'Trending' || regime.regime === 'Volatile Breakout'
+        ? 1.0
+        : regime.regime === 'Volatility Squeeze'
+          ? 0.35
+          : 0.25;
+    const erScore = clamp(signScore(input.direction, Math.max(0.4, regime.efficiencyRatio + 0.15)) * erMultiplier, -1, 1);
+    votes.push(
+      toVote(
+        'regime_er',
+        'Kaufman ER Regime',
+        'Live OHLC Quant',
+        erScore,
+        `${regime.regime} (ER ${regime.efficiencyRatio.toFixed(2)}, ATR ${regime.atrPct.toFixed(2)}% / ×${regime.atrRatio.toFixed(2)} baseline across ${regime.sampleBars} bars).`
+      )
+    );
+
+    // 8. Statistical 20-Bar Z-Score Exhaustion Guard
+    const zSign = -Math.sign(regime.zScore20);
+    const zMag = Math.abs(regime.zScore20);
+    const zScoreVote =
+      zMag >= 2.0
+        ? zSign * clamp((zMag - 1.2) * 0.55, 0.35, 0.9)
+        : signScore(input.direction, 0.45) * clamp(1 - zMag / 2.2, 0.15, 0.85);
+    votes.push(
+      toVote(
+        'zscore_stretch',
+        'Z-Score Exhaustion',
+        'Live OHLC Quant',
+        zScoreVote,
+        zMag >= 2.0
+          ? `Price stretched ${regime.zScore20 > 0 ? '+' : ''}${regime.zScore20.toFixed(2)}σ from 20-bar mean — high snapback / exhaustion risk.`
+          : `Healthy distance from 20-bar mean (z=${regime.zScore20 > 0 ? '+' : ''}${regime.zScore20.toFixed(2)}σ).`
+      )
+    );
+
+    // 9. Donchian Structure & 3-Bar Wick Rejection Pressure
+    const posBias = (regime.channelPct20 - 50) / 50; // -1 near low, +1 near high
+    const wickNorm = regime.wickPressure / 100;
+    const structScore = clamp(wickNorm * 0.6 + (regime.efficiencyRatio >= 0.4 ? posBias * 0.4 : -posBias * 0.25), -1, 1);
+    votes.push(
+      toVote(
+        'structure_wick',
+        'Structure & Wick Flow',
+        'Live OHLC Quant',
+        structScore,
+        `20-bar range ${regime.channelPct20.toFixed(0)}% · 3-bar wick pressure ${regime.wickPressure >= 0 ? '+' : ''}${regime.wickPressure}% (${regime.wickPressure >= 20 ? 'buyer rejection below' : regime.wickPressure <= -20 ? 'seller rejection above' : 'balanced wicks'}).`
+      )
+    );
+
+    // 10. Short vs Medium ROC Momentum Acceleration
+    const scale = Math.max(0.08, regime.atrPct * 1.4);
+    const rocShortNorm = clamp(regime.rocShortPct / scale, -1, 1);
+    const rocMedNorm = clamp(regime.rocMedPct / (scale * 1.8), -1, 1);
+    const rocScore = clamp(rocShortNorm * 0.58 + rocMedNorm * 0.42, -1, 1);
+    votes.push(
+      toVote(
+        'roc_accel',
+        'Momentum ROC Slope',
+        'Live OHLC Quant',
+        rocScore,
+        `Real return slope: 3-bar ${regime.rocShortPct >= 0 ? '+' : ''}${regime.rocShortPct.toFixed(2)}% vs 10-bar ${regime.rocMedPct >= 0 ? '+' : ''}${regime.rocMedPct.toFixed(2)}% (ATR ${regime.atrPct.toFixed(2)}%).`
+      )
+    );
+  }
+
+  return votes;
 }
 
 export function runQuantNewsEnsemble(
